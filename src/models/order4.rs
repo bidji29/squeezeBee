@@ -1,7 +1,8 @@
 //! Order 4: the four bytes before, and the bits of this byte known so far, choose one count.
-//! Together they are 40 bits: a hash sends them to one of 2^BITS slots, and each slot keeps, beside its count,
-//! CHECK_BITS more bits of the hash. A context that finds another's check in its slot says nothing (0, no
-//! opinion either way) and takes the slot over when the bit is known: a collision is not taken for evidence.
+//! Together they are 40 bits: a hash sends them to WAYS neighbouring slots of a table, and each slot keeps, beside its
+//! count, CHECK_BITS more bits of the hash. The slot whose check is the context's is its own. Where none is, the
+//! context says nothing (0, no opinion either way) and, when the bit is known, takes over the slot that has seen the
+//! least: a collision is not taken for evidence.
 //!
 //! A slot is one 32-bit word: the check on top, a count of 16 bits, and a counter of the bits seen at the
 //! bottom. As in order 2, a new count moves fast (its first bit takes it two thirds of the way) and an old one
@@ -23,9 +24,12 @@ const LIMIT: u32 = 30;
 /// The table holds 2^BITS slots.
 const BITS: u32 = 24;
 
-const CHECK_BITS: u32 = 8;
-const SEEN_BITS: u32 = 8;
+const CHECK_BITS: u32 = 11;
+const SEEN_BITS: u32 = 5;
 const SEEN_MASK: u32 = (1 << SEEN_BITS) - 1;
+
+/// How many slots a context may be in: its hash's, and those whose number differs in the low bits (a power of two).
+const WAYS: usize = 4;
 
 /// A slot nobody has taken: a check of 0, a count at one half, nothing seen.
 const EMPTY: u32 = 1 << (SEEN_BITS + 15);
@@ -50,12 +54,12 @@ pub fn moved(word: u32, bit: u32, rates: &[u32], top: u32, seen_bits: u32, limit
     ((moved as u32) << seen_bits) | seen
 }
 
-/// The table of slots with a check, which order 4, order 6, the pair and the triple models share: each gives the
-/// hash of its whole bytes, `base`, and the number of its slots, and the rest of the work is this one.
+/// The table of slots with a check, which orders 4, 5, 6 and 8, the pair, the skip and the triple models share: each
+/// gives its whole bytes or words, `context`, in 64 bits, and the rest of the work, the hash too, is this one.
 pub struct Checked {
     slots: Vec<u32>,
     rates: Vec<u32>,
-    /// 32 - log2 of the number of slots.
+    /// 64 - log2 of the number of slots.
     shift: u32,
     slot: usize,
     /// The check of the context being coded, already in its place at the top of a word.
@@ -64,34 +68,52 @@ pub struct Checked {
 
 impl Checked {
     pub fn new(bits: u32) -> Self {
-        Checked { slots: vec![EMPTY; 1 << bits], rates: rates(LIMIT), shift: 32 - bits, slot: 0, check: 0 }
+        Checked { slots: vec![EMPTY; 1 << bits], rates: rates(LIMIT), shift: 64 - bits, slot: 0, check: 0 }
     }
 
-    /// The bits of this byte known so far are mixed into `base`, which chooses the slot and the check.
+    /// The bits of this byte known so far are mixed with `context`. The top of the hash chooses the slots, and bits
+    /// 21 to 31, which no table's slot number reaches, are the check.
     #[inline(never)]
-    pub fn predict(&mut self, base: u32, cx: &Context, out: &mut [i32]) {
-        let mut h = base.wrapping_add(cx.partial.wrapping_mul(0x632B_E5AB));
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2F0B_4A8D);
-        self.slot = (h >> self.shift) as usize;
-        h ^= h >> 13;
-        self.check = h << (32 - CHECK_BITS);
-        let word = self.slots[self.slot];
-        if (word ^ self.check) >> (32 - CHECK_BITS) != 0 {
-            out[0] = 0;
-            out[1] = 0;
-            return;
+    pub fn predict(&mut self, context: u64, cx: &Context, out: &mut [i32]) {
+        let h = context.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(cx.partial as u64 * 0x632B_E5AB_91C7_4D35);
+        let h = (h ^ h >> 32).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        self.check = h as u32 >> (32 - CHECK_BITS) << (32 - CHECK_BITS);
+        let first = (h >> self.shift) as usize;
+        self.slot = first;
+        // The context's own slot is worth 0, the best; another's is worth giving up the less it has seen.
+        let mut least = u32::MAX;
+        for way in 0..WAYS {
+            let word = self.slots[first ^ way] ^ self.check;
+            let worth = if word >> (32 - CHECK_BITS) == 0 { 0 } else { 1 + (word & SEEN_MASK) };
+            if worth < least {
+                least = worth;
+                self.slot = first ^ way;
+            }
+            if worth == 0 {
+                break;
+            }
         }
-        let seen = (word & SEEN_MASK) as i32;
-        let said = cx.scale.stretch((word >> (SEEN_BITS + 4)) & 0xFFF);
-        out[0] = said;
-        out[1] = said * seen / LIMIT as i32;
+        out[0] = 0;
+        out[1] = 0;
+        if least == 0 {
+            let word = self.slots[self.slot];
+            let seen = (word & SEEN_MASK) as i32;
+            let said = cx.scale.stretch((word >> (SEEN_BITS + 4)) & 0xFFF);
+            out[0] = said;
+            out[1] = said * seen / LIMIT as i32;
+        }
     }
 
+    /// A context that takes a slot over lowers the counters of the slots beside it: one that no context comes back
+    /// to is given up in its turn, however much it had seen.
     #[inline(never)]
     pub fn update(&mut self, bit: u32) {
         let mut word = self.slots[self.slot];
         if (word ^ self.check) >> (32 - CHECK_BITS) != 0 {
+            for way in 1..WAYS {
+                let near = &mut self.slots[self.slot ^ way];
+                *near -= (*near & SEEN_MASK != 0) as u32;
+            }
             word = EMPTY;
         }
         self.slots[self.slot] = self.check | moved(word, bit, &self.rates, 16, SEEN_BITS, LIMIT);
@@ -109,7 +131,7 @@ impl Model {
 
     /// The context has the last four bytes: `history` is not read.
     pub fn predict(&mut self, cx: &Context, _history: &[u8], out: &mut [i32]) {
-        self.table.predict(cx.last4.wrapping_mul(0x9E37_79B1), cx, out);
+        self.table.predict(cx.last4 as u64, cx, out);
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
