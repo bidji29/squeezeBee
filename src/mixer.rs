@@ -5,8 +5,10 @@
 //! that pushed the right way counts for more next time, one that pushed the wrong way for less.
 //!
 //! What a model is worth depends on where the coding stands, so there are several sets of weights, each chosen
-//! by a small context of its own (see `choose`). Each set makes its own mixed prediction and learns from its own
-//! error; the mixer's answer is their average.
+//! by a small context of its own (see `choose`). Each set makes its own mixed prediction; the mixer's answer is
+//! their average. What a set learns from is the error of a prediction that lies between the two, a quarter its own
+//! and three quarters the average (see `update`): the average is what is coded, so the sets learn mostly to
+//! complete one another, and the part of its own keeps each from drifting where the others make up for it.
 //!
 //! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
 //! inputs are cautious, and what they say together is surer than their average).
@@ -50,9 +52,10 @@ const RATE: u32 = 13;
 /// The rate starts high and falls as a weight set learns: an update moves its weights by `FAST / (count + 1)`
 /// times the base rate, the count being how many updates that set (that one context of its chooser) has had,
 /// and never by less than `LEAST` times it, a least rate below the base one that keeps adapting. Both are in
-/// sixteenths.
-const FAST: i64 = 16 * 12;
-const LEAST: i64 = 6;
+/// sixteenths. (Sets that learn from a shared error move together, so both are lower than sets that each learnt
+/// alone needed: measured on the whole corpus.)
+const FAST: i64 = 128;
+const LEAST: i64 = 3;
 /// The count stops here: past it the rate is the least one for good.
 const CAP: u16 = 1023;
 
@@ -137,10 +140,12 @@ impl Mixer {
         said
     }
 
-    /// Told the bit that came, before the context moves on.
+    /// Told the bit that came, before the context moves on. Each set learns from the error of a quarter of what it
+    /// said and three quarters of what they all said, on the stretched scale.
     pub fn update(&mut self, cx: &Context, bit: u32) {
+        let all = self.said.iter().sum::<i32>() / SETS as i32;
         for set in 0..SETS {
-            self.learn(cx.scale.squash_fine(self.said[set]), set, bit);
+            self.learn(cx.scale.squash_fine((self.said[set] + all * 3) >> 2), set, bit);
         }
     }
 
