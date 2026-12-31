@@ -23,16 +23,21 @@ const UP: u8 = 3;
 const MARKS: [u8; 5] = [0x99, 0x98, 0x9C, 0x9D, 0x94];
 const FIRST_MARK: u8 = 4;
 
-/// The words written as one byte, the first as 128: the ones that save most on this kind of text.
+/// The words written as one byte, the first as 128: the ones that save most on this kind of text. Their order
+/// counts: a byte is coded bit by bit from the top, so words whose numbers share their high bits share what the
+/// models learn of those bits. Words that come in the same places are neighbours here (pronouns, verbs that help
+/// another, prepositions, nouns), and so are the groups that are alike. The order was searched on the corpus, by
+/// swaps of words and of blocks of them: the one where, after the same bytes or the same word, adaptive counts
+/// along the eight bits cost least.
 const FIRST_WORD: u8 = 128;
 const WORDS: &str = "\
-    the and that with you to of have this his for not in your what was her but my which there will it \
-    him would shall thou said he when she from is all little should me they had their as good more were \
-    be come are then know before here upon well them never like thee enter lord than now where king so \
-    think very could been sir our love nothing thy at these first on some one such another again \
-    gentleman out time being richard himself about myself father great much make thought by must how \
-    into if we no though man other house without say scene night heart better mr therefore who do take \
-    down something hath speak made hand might micawber friend lady let";
+    when there thou if he she we they where how then let come do have be should were would had will shall was \
+    is now here like are upon than from out her me him them our your thy their the my it you all what his this \
+    no not so but at on which by and to in of that for with as other great father love therefore better much \
+    nothing these some one such very more well good little man time night friend house hand heart first king \
+    gentleman lady sir lord richard mr speak enter scene micawber say think make take could hath though who \
+    know never must might again before down into something about being without made said been thought myself \
+    thee himself another";
 
 /// One byte more at the end of `out` (written once, called from everywhere: the program is counted too).
 #[inline(never)]
