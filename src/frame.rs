@@ -43,16 +43,17 @@ const DEEP_CUTS: usize = (4096 >> DEEP_STEP) + 1;
 /// A cut that has seen n bits moves 1 / (n + 1.5) of the way, times its share of the line, until n is DEEP_LIMIT.
 const DEEP_LIMIT: u32 = 255;
 
-/// The pairs of weights the first pass tries: CHOICES of them, four weights for each correction.
-const CHOICES: usize = 16;
+/// The pairs of weights the first pass tries: CHOICES of them, eight weights for each correction.
+const CHOICES: usize = 64;
 
 /// The first pass reads one byte in SHARE of the text, from its start.
 const SHARE: usize = 4;
 
 /// The weights of a choice: the refining step's correction (steps of 1/4096) counts for the first, the frame's
-/// own (steps of 1/65536) for the second, in sixteenths.
+/// own (steps of 1/65536) for the second, in sixteenths. The grid goes low enough for the corpus's best pair,
+/// (10, 4), to lie inside it and not on its edge.
 fn weights(choice: usize) -> (i32, i32) {
-    (10 + 2 * (choice & 3) as i32, 8 + 2 * ((choice >> 2) & 3) as i32)
+    (4 + 2 * (choice & 7) as i32, 1 + (choice >> 3) as i32)
 }
 
 struct Predictor {
