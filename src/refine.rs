@@ -15,6 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::context::Context;
+use crate::models::order4::rates;
 
 /// The stretched scale (4096 steps) is cut every 2^STEP steps.
 const STEP: u32 = 7;
@@ -60,13 +61,9 @@ impl Refine {
             }
             t
         };
-        let mut over = vec![0u32; 1024];
-        for (n, slot) in over.iter_mut().enumerate() {
-            *slot = (1 << 17) / (2 * n as u32 + 3);
-        }
         Refine {
             tables: [table(BITS[0]), table(BITS[1]), table(BITS[2]), table(BITS[3])],
-            over,
+            over: rates(1023),
             at: [0; TABLES + 1],
             part: 0,
         }

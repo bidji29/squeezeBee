@@ -18,10 +18,9 @@
 //! two contexts that land on the same count share it. The stretched prediction is scaled by the counter as
 //! in the word model, from 96/64 for a new count down to 48/64 at LIMIT.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
-use super::order4::{moved, rates};
+use super::order4::{filled, moved, rates};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
@@ -53,7 +52,7 @@ pub struct Model {
 
 impl Model {
     pub fn new() -> Self {
-        Model { counts: vec![1 << 31; OUTPUTS << BITS], rates: rates(LIMIT), bases: [0; OUTPUTS], slots: [0; OUTPUTS] }
+        Model { counts: filled(1 << 31, OUTPUTS << BITS), rates: rates(LIMIT), bases: [0; OUTPUTS], slots: [0; OUTPUTS] }
     }
 
     /// The context has the column and the widths: `history` is not read.

@@ -11,10 +11,9 @@
 //! `OUTPUTS`, how many predictions it makes at each bit; `Model::new()`; `predict`, which writes its predictions,
 //! stretched, for the bit to come; `update`, which is told that bit before the context moves on.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
-use super::order4::{moved, rates};
+use super::order4::{filled, moved, rates};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 1;
@@ -35,7 +34,7 @@ pub struct Model {
 
 impl Model {
     pub fn new() -> Self {
-        Model { counts: vec![1 << 31; 1 << 24], rates: rates(LIMIT), slot: 0 }
+        Model { counts: filled(1 << 31, 1 << 24), rates: rates(LIMIT), slot: 0 }
     }
 
     /// `history` holds the whole bytes coded so far (this model looks at the last two, which the context has).

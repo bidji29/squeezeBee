@@ -34,8 +34,15 @@ const WAYS: usize = 4;
 /// A slot nobody has taken: a check of 0, a count at one half, nothing seen.
 const EMPTY: u32 = 1 << (SEEN_BITS + 15);
 
-/// 131072 / (2 seen + 3), for each value of a counter that stops at `limit`: every model's counts move
-/// 1 / (seen + 1.5) of the way, and each takes its table of rates from here.
+/// `count` slots that all hold `word`: every model's table starts here, so that the program, which is counted too,
+/// holds the loop that fills one only once.
+#[inline(never)]
+pub fn filled(word: u32, count: usize) -> Vec<u32> {
+    vec![word; count]
+}
+
+/// 131072 / (2 seen + 3), for each value of a counter that stops at `limit`: every count, a model's, the refining
+/// step's or the frame's, moves 1 / (seen + 1.5) of the way, and each takes its table of rates from here.
 #[inline(never)]
 pub fn rates(limit: u32) -> Vec<u32> {
     (0..=limit).map(|seen| 131072 / (2 * seen + 3)).collect()
@@ -67,8 +74,9 @@ pub struct Checked {
 }
 
 impl Checked {
+    #[inline(never)]
     pub fn new(bits: u32) -> Self {
-        Checked { slots: vec![EMPTY; 1 << bits], rates: rates(LIMIT), shift: 64 - bits, slot: 0, check: 0 }
+        Checked { slots: filled(EMPTY, 1 << bits), rates: rates(LIMIT), shift: 64 - bits, slot: 0, check: 0 }
     }
 
     /// The bits of this byte known so far are mixed with `context`. The top of the hash chooses the slots, and bits

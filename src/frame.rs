@@ -88,10 +88,6 @@ impl Predictor {
         for (at, slot) in deep.iter_mut().enumerate() {
             *slot = cx.scale.squash_fine((((at % DEEP_CUTS) as i32) << DEEP_STEP) - 2048) << 16 | 2;
         }
-        let mut over = vec![0u32; DEEP_LIMIT as usize + 1];
-        for (n, slot) in over.iter_mut().enumerate() {
-            *slot = (1 << 17) / (2 * n as u32 + 3);
-        }
         let mut learnt = [0; NODES + 1];
         for (node, slot) in learnt.iter_mut().enumerate() {
             *slot = cx.scale.squash_fine(((node as i32) << STEP) - 2048) << 14;
@@ -106,7 +102,7 @@ impl Predictor {
             node: 0,
             part: 0,
             deep,
-            over,
+            over: models::order4::rates(DEEP_LIMIT),
             deep_at: 0,
             deep_part: 0,
             seen: 0,

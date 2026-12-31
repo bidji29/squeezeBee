@@ -15,10 +15,9 @@
 //! says what the predictions are worth beside the others': both are scaled from 96/64 for a new slot down to
 //! 48/64 at LIMIT (measured on the corpus: the best of those tried, as is FAST).
 
-use alloc::vec;
 use alloc::vec::Vec;
 
-use super::order4::{moved, rates};
+use super::order4::{filled, moved, rates};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
@@ -54,7 +53,7 @@ pub struct Model {
 
 impl Model {
     pub fn new() -> Self {
-        Model { slots: vec![EMPTY; 1 << BITS], rates: rates(LIMIT), slot: 0 }
+        Model { slots: filled(EMPTY, 1 << BITS), rates: rates(LIMIT), slot: 0 }
     }
 
     /// The context has the word's hash: `history` is not read.
