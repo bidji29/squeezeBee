@@ -10,25 +10,27 @@
 //!
 //! It works for any number of inputs: every weight starts at 1 / inputs, the plain average.
 //!
-//! The fourth set is chosen by what the match model says (how sure its learnt prediction is, in four classes,
-//! the first when it has no match, and which bit it foretells), by the kind of each of the last two bytes (its
-//! three high bits), and by the bits of this byte known so far. Where a sure match holds, the other models count
-//! for little; where there is none, they are all there is.
+//! The last two sets are chosen by what one model says (how sure its prediction is, in four classes, and its
+//! sign), by the kind of each of the last two bytes (its three high bits), and by the bits of this byte known so
+//! far: the fourth set by the order-8 model (class 0 when it does not know the context), the fifth by the match
+//! model (class 0 when it has no match). Where a sure match holds, the other models count for little.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::context::Context;
-use crate::models::{order2, order3, order4, order6, pair};
+use crate::models::{order2, order3, order4, order5, order6, order8, pair};
 
 /// How many sets of weights are chosen at each bit, each by its own context.
-const SETS: usize = 4;
+const SETS: usize = 5;
 
 /// How many contexts each chooser tells apart.
-const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256];
+const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 512 * 256];
 
-/// Where the match model's first prediction is among the inputs: the models come in the order of their names.
-const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
+/// Where the first predictions of the order-8 model and of the match model are among the inputs: the models
+/// come in the order of their names.
+const LONG: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order5::OUTPUTS + order6::OUTPUTS;
+const REPEAT: usize = LONG + order8::OUTPUTS + pair::OUTPUTS;
 
 /// A weight of 1 is 2^16.
 const ONE: i32 = 1 << 16;
@@ -82,16 +84,19 @@ impl Mixer {
         }
     }
 
-    /// The context each set of weights is chosen by: one of the last three whole bytes, or the match model's
-    /// word with the kinds of the last two, and the bits of the current byte known so far (which also give the
-    /// bit's place).
+    /// The context each set of weights is chosen by: one of the last three whole bytes, or the word of the
+    /// order-8 or of the match model with the kinds of the last two, and the bits of the current byte known so
+    /// far (which also give the bit's place).
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
-        let said = if REPEAT < inputs.len() { inputs[REPEAT] } else { 0 };
-        let sure = ((said.unsigned_abs() as usize + 511) >> 9).min(3) | if said > 0 { 4 } else { 0 };
         let kinds = (byte(1) >> 5) << 3 | (byte(0) >> 5);
-        [(byte(2) << 8) | partial, (byte(0) << 8) | partial, (byte(1) << 8) | partial, (sure << 14) | (kinds << 8) | partial]
+        let by = |at: usize| {
+            let said = if at < inputs.len() { inputs[at] } else { 0 };
+            let sure = ((said.unsigned_abs() as usize + 511) >> 9).min(3) | if said > 0 { 4 } else { 0 };
+            (sure << 14) | (kinds << 8) | partial
+        };
+        [(byte(2) << 8) | partial, (byte(0) << 8) | partial, (byte(1) << 8) | partial, by(LONG), by(REPEAT)]
     }
 
     /// One stretched prediction from the models' stretched predictions.
