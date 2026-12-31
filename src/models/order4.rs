@@ -8,13 +8,15 @@
 //! bottom. As in order 2, a new count moves fast (its first bit takes it two thirds of the way) and an old one
 //! slowly, 1 / (seen + 1.5) of the way until the counter reaches LIMIT.
 //!
-//! The model gives two predictions: the count's, stretched, and the same scaled by how much the count has
-//! seen, so that the mixer can weigh a settled context and a new one apart.
+//! The model gives two predictions: the count's, stretched, and what came true, in this model, of the counts that
+//! said about the same after as many bits (see CUTS), less what the count said: how far a settled context, or a new
+//! one, turned out to be from its word.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::context::Context;
+use crate::refine::{learn, line};
 
 pub const OUTPUTS: usize = 2;
 
@@ -27,6 +29,13 @@ const BITS: u32 = 24;
 const CHECK_BITS: u32 = 11;
 const SEEN_BITS: u32 = 5;
 const SEEN_MASK: u32 = (1 << SEEN_BITS) - 1;
+
+/// The second prediction is learnt: for each number of bits seen, the stretched scale is cut every 2^STEP steps, and
+/// each cut keeps the probability that a 1 came when a count was near it, as the refining step's cuts do (a
+/// probability out of 2^22, and in the low ten bits how many bits it has learnt from, KEEP at most).
+const STEP: u32 = 8;
+const CUTS: usize = (4096 >> STEP) + 1;
+const KEEP: u32 = 1023;
 
 /// How many slots a context may be in: its hash's, and those whose number differs in the low bits (a power of two).
 const WAYS: usize = 4;
@@ -66,6 +75,11 @@ pub fn moved(word: u32, bit: u32, rates: &[u32], top: u32, seen_bits: u32, limit
 pub struct Checked {
     slots: Vec<u32>,
     rates: Vec<u32>,
+    /// The cuts, CUTS for each number of bits seen; and for the bit being coded, the first of its two and how far past
+    /// it the count was.
+    learnt: Vec<u32>,
+    at: usize,
+    part: u32,
     /// 64 - log2 of the number of slots.
     shift: u32,
     slot: usize,
@@ -76,7 +90,16 @@ pub struct Checked {
 impl Checked {
     #[inline(never)]
     pub fn new(bits: u32) -> Self {
-        Checked { slots: filled(EMPTY, 1 << bits), rates: rates(LIMIT), shift: 64 - bits, slot: 0, check: 0 }
+        Checked {
+            slots: filled(EMPTY, 1 << bits),
+            rates: rates(KEEP),
+            learnt: filled(1 << 31 | 2, CUTS << SEEN_BITS),
+            at: 0,
+            part: 0,
+            shift: 64 - bits,
+            slot: 0,
+            check: 0,
+        }
     }
 
     /// The bits of this byte known so far are mixed with `context`. The top of the hash chooses the slots, and bits
@@ -105,10 +128,12 @@ impl Checked {
         out[1] = 0;
         if least == 0 {
             let word = self.slots[self.slot];
-            let seen = (word & SEEN_MASK) as i32;
             let said = cx.scale.stretch((word >> (SEEN_BITS + 4)) & 0xFFF);
             out[0] = said;
-            out[1] = said * seen / LIMIT as i32;
+            let d = (said + 2048) as u32;
+            self.at = (word & SEEN_MASK) as usize * CUTS + (d >> STEP) as usize;
+            self.part = d & ((1 << STEP) - 1);
+            out[1] = cx.scale.stretch(line(&self.learnt, self.at, self.part, STEP) as u32 >> 4) - said;
         }
     }
 
@@ -123,6 +148,8 @@ impl Checked {
                 *near -= (*near & SEEN_MASK != 0) as u32;
             }
             word = EMPTY;
+        } else {
+            learn(&mut self.learnt, self.at, self.part, STEP, KEEP, &self.rates, bit);
         }
         self.slots[self.slot] = self.check | moved(word, bit, &self.rates, 16, SEEN_BITS, LIMIT);
     }

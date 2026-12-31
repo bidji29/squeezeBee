@@ -47,7 +47,7 @@ const DEEP_LIMIT: u32 = 255;
 const CHOICES: usize = 64;
 
 /// The first pass reads one byte in SHARE of the text, from its start.
-const SHARE: usize = 4;
+const SHARE: usize = 8;
 
 /// The weights of a choice: the refining step's correction counts for the first, the frame's own for the second, both
 /// in sixteenths (and both corrections in steps of 1/65536). The grid goes low enough for the corpus's best pair,
