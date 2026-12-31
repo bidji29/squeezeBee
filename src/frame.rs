@@ -17,7 +17,7 @@ use crate::coder::{Decoder, Encoder};
 use crate::context::Context;
 use crate::mixer::Mixer;
 use crate::models;
-use crate::refine::Refine;
+use crate::refine::{learn, line, Refine};
 use crate::transform;
 
 /// What the stretched scale says and what comes true are not quite the same, least of all where the prediction
@@ -49,8 +49,8 @@ const CHOICES: usize = 64;
 /// The first pass reads one byte in SHARE of the text, from its start.
 const SHARE: usize = 4;
 
-/// The weights of a choice: the refining step's correction (steps of 1/4096) counts for the first, the frame's
-/// own (steps of 1/65536) for the second, in sixteenths. The grid goes low enough for the corpus's best pair,
+/// The weights of a choice: the refining step's correction counts for the first, the frame's own for the second, both
+/// in sixteenths (and both corrections in steps of 1/65536). The grid goes low enough for the corpus's best pair,
 /// (10, 4), to lie inside it and not on its edge.
 fn weights(choice: usize) -> (i32, i32) {
     (4 + 2 * (choice & 7) as i32, 1 + (choice >> 3) as i32)
@@ -113,12 +113,10 @@ impl Predictor {
     }
 
     /// The probability, out of 65536, that the bit to come is 1; `history` is the whole bytes coded so far.
-    /// The refining step works out of 4096: what it changes is carried over to the finer probability.
     fn predict(&mut self, history: &[u8]) -> u32 {
         self.models.predict(&self.cx, history, &mut self.inputs);
         let mixed = self.mixer.mix(&self.cx, &self.inputs);
-        let coarse = self.cx.scale.squash(mixed);
-        let refined = self.refine.refine(&self.cx, coarse);
+        self.refined = self.refine.refine(&self.cx, mixed);
         let d = (mixed.clamp(-2048, 2047) + 2048) as u32;
         self.node = (d >> STEP) as usize;
         self.part = d & ((1 << STEP) - 1);
@@ -126,21 +124,18 @@ impl Predictor {
         let below = self.learnt[self.node] as u64 * (whole - self.part) as u64;
         let above = self.learnt[self.node + 1] as u64 * self.part as u64;
         self.seen = ((below + above) >> (STEP + 14)) as i32;
-        self.refined = refined as i32 - coarse as i32;
         let hash = ((cx_six(&self.cx).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32)
             ^ self.cx.partial.wrapping_mul(0xC2B2_AE35);
         self.deep_at = (hash >> (32 - DEEP_BITS)) as usize * DEEP_CUTS + (d >> DEEP_STEP) as usize;
         self.deep_part = d & ((1 << DEEP_STEP) - 1);
-        let below = (self.deep[self.deep_at] >> 16) * ((1 << DEEP_STEP) - self.deep_part);
-        let above = (self.deep[self.deep_at + 1] >> 16) * self.deep_part;
-        self.deeper = ((below + above) >> DEEP_STEP) as i32 - self.seen;
+        self.deeper = line(&self.deep, self.deep_at, self.deep_part, DEEP_STEP) - self.seen;
         self.weigh(self.choice)
     }
 
     /// The probability for the bit to come, had the corrections the weights of this choice.
     fn weigh(&self, choice: usize) -> u32 {
         let (refined, deeper) = weights(choice);
-        (self.seen + self.refined * refined + self.deeper * deeper / 16).clamp(1, 65535) as u32
+        (self.seen + (self.refined * refined + self.deeper * deeper) / 16).clamp(1, 65535) as u32
     }
 
     fn update(&mut self, bit: u32) {
@@ -150,15 +145,7 @@ impl Predictor {
         let near = if self.part * 2 >= (1 << STEP) { self.node + 1 } else { self.node };
         let t = self.learnt[near];
         self.learnt[near] = if bit == 1 { t + (((1 << 30) - t) >> RATE) } else { t - (t >> RATE) };
-        let whole = 1i64 << DEEP_STEP;
-        let part = self.deep_part as i64;
-        let target = if bit == 1 { (1i64 << 22) - 1 } else { 0 };
-        for (slot, share) in self.deep[self.deep_at..self.deep_at + 2].iter_mut().zip([whole - part, part]) {
-            let count = *slot & 1023;
-            let p = (*slot >> 10) as i64;
-            let p = p + (((target - p) * self.over[count as usize] as i64 * share) >> (16 + DEEP_STEP));
-            *slot = (p as u32) << 10 | if count < DEEP_LIMIT { count + 1 } else { count };
-        }
+        learn(&mut self.deep, self.deep_at, self.deep_part, DEEP_STEP, DEEP_LIMIT, &self.over, bit);
         self.cx.push(bit);
     }
 }

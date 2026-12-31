@@ -8,12 +8,18 @@
 //! by a small context of its own (see `choose`). Each set makes its own mixed prediction and learns from its own
 //! error; the mixer's answer is their average.
 //!
-//! It works for any number of inputs: every weight starts at 1 / inputs, the plain average.
+//! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
+//! inputs are cautious, and what they say together is surer than their average).
 //!
 //! The fourth set is chosen by what the match model says (how sure its learnt prediction is, in four classes,
 //! the first when it has no match, and which bit it foretells), by the kind of each of the last two bytes (its
 //! three high bits), and by the bits of this byte known so far. Where a sure match holds, the other models count
 //! for little; where there is none, they are all there is.
+//!
+//! The fifth set is chosen by which of the long contexts have an opinion (see HIGH), and by the bits of this byte
+//! known so far: a context never seen says 0, and the others must then count for more.
+//!
+//! What is done for each set is written once and called (`say`, `learn`): the program is counted too.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,16 +28,21 @@ use crate::context::Context;
 use crate::models::{order2, order3, order4, order6, pair};
 
 /// How many sets of weights are chosen at each bit, each by its own context.
-const SETS: usize = 4;
+const SETS: usize = 5;
 
 /// How many contexts each chooser tells apart.
-const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256];
+const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256];
 
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
 const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
 
-/// A weight of 1 is 2^16.
+/// Where the counts of orders 4, 5 and 8 and of the pair, skip and triple models are among the inputs, unscaled: each
+/// is 0 when its context has not been seen. (A model added or taken away before them moves these places.)
+const HIGH: [usize; 6] = [3, 5, 10, 11, 15, 17];
+
+/// A weight of 1 is 2^16; every weight starts at a sixth.
 const ONE: i32 = 1 << 16;
+const START: i32 = ONE / 6;
 
 /// The error (out of 2^16) times the input (steps of 1/256) is shifted down by this much before it moves a weight.
 const RATE: u32 = 13;
@@ -73,7 +84,7 @@ impl Mixer {
         }
         Mixer {
             inputs,
-            weights: vec![ONE / inputs.max(1) as i32; total],
+            weights: vec![START; total],
             counts: vec![0; slots],
             bases,
             seen: vec![0; inputs],
@@ -83,15 +94,25 @@ impl Mixer {
     }
 
     /// The context each set of weights is chosen by: one of the last three whole bytes, or the match model's
-    /// word with the kinds of the last two, and the bits of the current byte known so far (which also give the
-    /// bit's place).
+    /// word with the kinds of the last two, or which long contexts have been seen, and the bits of the current byte
+    /// known so far (which also give the bit's place).
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
         let said = if REPEAT < inputs.len() { inputs[REPEAT] } else { 0 };
         let sure = ((said.unsigned_abs() as usize + 511) >> 9).min(3) | if said > 0 { 4 } else { 0 };
         let kinds = (byte(1) >> 5) << 3 | (byte(0) >> 5);
-        [(byte(2) << 8) | partial, (byte(0) << 8) | partial, (byte(1) << 8) | partial, (sure << 14) | (kinds << 8) | partial]
+        let mut held = 0;
+        for at in HIGH {
+            held = held * 2 + (inputs[at] != 0) as usize;
+        }
+        [
+            (byte(2) << 8) | partial,
+            (byte(0) << 8) | partial,
+            (byte(1) << 8) | partial,
+            (sure << 14) | (kinds << 8) | partial,
+            (held << 8) | partial,
+        ]
     }
 
     /// One stretched prediction from the models' stretched predictions.
@@ -101,30 +122,41 @@ impl Mixer {
         let contexts = Self::choose(cx, inputs);
         let mut sum = 0;
         for set in 0..SETS {
-            let at = self.bases[set] + contexts[set] * n;
-            self.chosen[set] = at;
-            let dot = dot(&self.weights[at..at + n], &self.seen);
-            let said = ((dot >> 16) as i32).clamp(-2047, 2047);
-            self.said[set] = said;
-            sum += said;
+            sum += self.say(set, self.bases[set] + contexts[set] * n);
         }
         sum / SETS as i32
     }
 
+    /// What one set says, with its weights that start at `at`.
+    #[inline(never)]
+    fn say(&mut self, set: usize, at: usize) -> i32 {
+        self.chosen[set] = at;
+        let dot = dot(&self.weights[at..at + self.inputs], &self.seen);
+        let said = ((dot >> 16) as i32).clamp(-2047, 2047);
+        self.said[set] = said;
+        said
+    }
+
     /// Told the bit that came, before the context moves on.
     pub fn update(&mut self, cx: &Context, bit: u32) {
-        let n = self.inputs;
         for set in 0..SETS {
-            let error = ((bit << 16) as i32) - cx.scale.squash_fine(self.said[set]) as i32;
-            let at = self.chosen[set];
-            let slot = if n == 0 { 0 } else { at / n };
-            let count = self.counts[slot];
-            if count < CAP {
-                self.counts[slot] = count + 1;
-            }
-            let speed = (FAST / (count as i64 + 1)).max(LEAST);
-            train(&mut self.weights[at..at + n], &self.seen, error as i64 * speed);
+            self.learn(cx.scale.squash_fine(self.said[set]), set, bit);
         }
+    }
+
+    /// One set is told the bit, for which it gave a 1 the probability `p`, out of 65536.
+    #[inline(never)]
+    fn learn(&mut self, p: u32, set: usize, bit: u32) {
+        let n = self.inputs;
+        let error = ((bit << 16) as i32) - p as i32;
+        let at = self.chosen[set];
+        let slot = if n == 0 { 0 } else { at / n };
+        let count = self.counts[slot];
+        if count < CAP {
+            self.counts[slot] = count + 1;
+        }
+        let speed = (FAST / (count as i64 + 1)).max(LEAST);
+        train(&mut self.weights[at..at + n], &self.seen, error as i64 * speed);
     }
 }
 

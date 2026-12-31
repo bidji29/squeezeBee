@@ -35,9 +35,6 @@ const LIMITS: [u32; TABLES + 1] = [255, 255, 255, 1023];
 /// Where the counts start: a new cut is trusted as if it had seen this many bits.
 const START: u32 = 2;
 
-/// What the contexts add is given this many 64ths of its weight.
-const WEIGHT: i32 = 64;
-
 pub struct Refine {
     tables: [Vec<u32>; TABLES + 1],
     /// One over n + 1.5, out of 2^16, for each count.
@@ -81,48 +78,52 @@ impl Refine {
         [one as usize, two as usize, three as usize, 0]
     }
 
-    /// The probability, out of 4096, the coder is given for the bit to come.
-    pub fn refine(&mut self, cx: &Context, p: u32) -> u32 {
-        let d = (cx.scale.stretch(p) + 2048) as u32;
+    /// What the contexts add to the probability of the bit to come, out of 65536, for a mixed prediction (stretched,
+    /// as the mixer gives it: a probability out of 4096 would lose what tells the nearly sure ones apart).
+    pub fn refine(&mut self, cx: &Context, mixed: i32) -> i32 {
+        let d = (mixed.clamp(-2048, 2047) + 2048) as u32;
         let cut = (d >> STEP) as usize;
         let part = d & ((1 << STEP) - 1);
         self.part = part;
-        let whole = 1u32 << STEP;
         let contexts = Self::choose(cx);
         let mut said = [0i32; TABLES + 1];
         for t in 0..=TABLES {
             let at = contexts[t] * CUTS + cut;
             self.at[t] = at;
-            let below = self.tables[t][at] >> 16;
-            let above = self.tables[t][at + 1] >> 16;
-            said[t] = ((below * (whole - part) + above * part) >> STEP) as i32;
+            said[t] = line(&self.tables[t], at, part, STEP);
         }
         let mut sum = 0;
         for &s in said[..TABLES].iter() {
             sum += s - said[TABLES];
         }
-        // In sixteenths of a step of the probability out of 4096, which is what the frame carries over.
-        let add = (sum * WEIGHT) / (TABLES as i32 * 64);
-        let moved = p as i32 + (add + if add >= 0 { 8 } else { -8 }) / 16;
-        moved.max(0) as u32
+        sum / TABLES as i32
     }
 
     /// Told the bit that came, before the context moves on.
     pub fn update(&mut self, _cx: &Context, bit: u32) {
-        let whole = 1i64 << STEP;
-        let part = self.part as i64;
-        let target = if bit == 1 { (1i64 << 22) - 1 } else { 0 };
         for t in 0..=TABLES {
-            let at = self.at[t];
-            let limit = LIMITS[t];
-            let table = &mut self.tables[t];
-            for (slot, share) in table[at..at + 2].iter_mut().zip([whole - part, part]) {
-                let count = *slot & 1023;
-                let p = (*slot >> 10) as i64;
-                let rate = self.over[count as usize] as i64;
-                let p = p + (((target - p) * rate * share) >> (16 + STEP));
-                *slot = (p as u32) << 10 | if count < limit { count + 1 } else { count };
-            }
+            learn(&mut self.tables[t], self.at[t], self.part, STEP, LIMITS[t], &self.over, bit);
         }
+    }
+}
+
+/// The probability, out of 65536, on the line between the two cuts at `at`, `part` steps out of 2^step past the first.
+/// The frame's own correction reads and teaches its lines by this function and the next: one copy of each.
+#[inline(never)]
+pub fn line(table: &[u32], at: usize, part: u32, step: u32) -> i32 {
+    (((table[at] >> 16) * ((1 << step) - part) + (table[at + 1] >> 16) * part) >> step) as i32
+}
+
+/// The two cuts at `at` move towards the bit, each by its share of the line.
+#[inline(never)]
+pub fn learn(table: &mut [u32], at: usize, part: u32, step: u32, limit: u32, over: &[u32], bit: u32) {
+    let target = if bit == 1 { (1i64 << 22) - 1 } else { 0 };
+    let mut share = (1i64 << step) - part as i64;
+    for slot in table[at..at + 2].iter_mut() {
+        let count = *slot & 1023;
+        let p = (*slot >> 10) as i64;
+        let p = p + (((target - p) * over[count as usize] as i64 * share) >> (16 + step));
+        *slot = (p as u32) << 10 | if count < limit { count + 1 } else { count };
+        share = part as i64;
     }
 }
