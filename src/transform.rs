@@ -1,13 +1,15 @@
 //! The transform: rewrites the data into a text that is easier to model, before anything is coded, and rewrites it
 //! back, exactly, after everything is decoded.
 //!
-//! Three rewritings, each undone exactly:
+//! Four rewritings, each undone exactly:
 //! - a capital letter is written as a marker and the small letter: CAP before a word whose first letter alone is
 //!   a capital (and before each capital of a word of mixed case), UP before a word of two letters or more that is
 //!   all capitals. A word is a longest run of ASCII letters;
 //! - the curly quotes and the long dash, three bytes each in UTF-8, are written as one byte each;
-//! - the most frequent words are written as one byte each, from 128 up, after their marker if they have one.
-//! A byte of the data that would be taken for one of these (1 to 8, or 128 and more) is written after ESC.
+//! - the most frequent words are written as one byte each, from 128 up, after their marker if they have one;
+//! - the small letters of the others are numbered in an order of their own, from 96 up (see LETTERS).
+//! A byte of the data that would be taken for one of these (1 to 8, or 96 and more and no letter) is written after
+//! ESC.
 //!
 //! Before those, the line breaks of wrapped prose are written as spaces (see `walk`), so that the models see
 //! the words of a paragraph run on as they do inside a line.
@@ -30,7 +32,7 @@ const FIRST_MARK: u8 = 4;
 /// swaps of words and of blocks of them: the one where, after the same bytes or the same word, adaptive counts
 /// along the eight bits cost least.
 const FIRST_WORD: u8 = 128;
-const WORDS: &str = "\
+const PLAIN: &str = "\
     when there thou if he she we they where how then let come do have be should were would had will shall was \
     is now here like are upon than from out her me him them our your thy their the my it you all what his this \
     no not so but at on which by and to in of that for with as other great father love therefore better much \
@@ -38,6 +40,38 @@ const WORDS: &str = "\
     gentleman lady sir lord richard mr speak enter scene micawber say think make take could hath though who \
     know never must might again before down into something about being without made said been thought myself \
     thee himself another";
+
+/// The small letters in the order of their numbers in the text, from 96 up, for the same reason: letters that come
+/// in the same places share their high bits (vowels, then the common consonants, then the others). The order was
+/// searched on the corpus, by swaps of letters and of blocks of them: adaptive counts along the bits, after the
+/// same byte and the same two, cost least. The six bytes from 96 to 127 that are no small letters fill the end;
+/// in the data, they are written after ESC.
+const LETTERS: [u8; 32] = *b"ieaohwyusdtcrlmnfgpbkvqjxz|{}`~\x7f";
+
+/// The other way: the number of each letter, by its low five bits.
+const NUMBERS: [u8; 32] = {
+    let mut t = [0; 32];
+    let mut k = 0;
+    while k < 32 {
+        t[LETTERS[k] as usize & 31] = 96 + k as u8;
+        k += 1;
+    }
+    t
+};
+
+/// PLAIN with its letters as their numbers, as the text has them: worked out by the compiler.
+static WORDS: [u8; PLAIN.len()] = {
+    let mut t = [b' '; PLAIN.len()];
+    let mut k = 0;
+    while k < t.len() {
+        let c = PLAIN.as_bytes()[k];
+        if c != b' ' {
+            t[k] = NUMBERS[c as usize & 31];
+        }
+        k += 1;
+    }
+    t
+};
 
 /// One byte more at the end of `out` (written once, called from everywhere: the program is counted too).
 #[inline(never)]
@@ -56,10 +90,10 @@ fn starts_char(b: u8) -> bool {
     b & 0xC0 != 0x80
 }
 
-/// The entry of WORDS that is `key`, or else the `n`th: its number and its letters (none past the last entry).
+/// The entry of WORDS that is `key`, or else the `n`th: its place and its letters' numbers (none past the last).
 #[inline(never)]
 fn lookup(key: &[u8], n: usize) -> (usize, &'static [u8]) {
-    for (k, word) in WORDS.as_bytes().split(|&c| c == b' ').enumerate() {
+    for (k, word) in WORDS.split(|&c| c == b' ').enumerate() {
         if word == key || k == n {
             return (k, word);
         }
@@ -162,7 +196,7 @@ pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
                 if c < below {
                     put(&mut out, CAP);
                 }
-                put(&mut out, c | 32);
+                put(&mut out, NUMBERS[c as usize & 31]);
             }
             if whole {
                 let (k, word) = lookup(&out[start..], usize::MAX);
@@ -182,7 +216,7 @@ pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
                 continue;
             }
         }
-        if (ESC..FIRST_MARK + MARKS.len() as u8).contains(&b) || b >= FIRST_WORD {
+        if (ESC..FIRST_MARK + MARKS.len() as u8).contains(&b) || b >= 96 {
             put(&mut out, ESC);
         }
         put(&mut out, b);
@@ -200,9 +234,9 @@ pub fn inverse(text: Vec<u8>) -> Vec<u8> {
         i += 1;
         let one = [b];
         let word = if b >= FIRST_WORD { lookup(&[], (b - FIRST_WORD) as usize).1 } else { &one[..] };
-        if b >= FIRST_WORD || b.is_ascii_lowercase() {
+        if b >= 96 {
             for &c in word {
-                put(&mut out, if marker != 0 { c ^ 32 } else { c });
+                put(&mut out, LETTERS[c as usize & 31] ^ if marker != 0 { 32 } else { 0 });
                 if marker == CAP {
                     marker = 0;
                 }

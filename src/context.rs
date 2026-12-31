@@ -107,7 +107,8 @@ impl Context {
     }
 }
 
-/// A byte of a word: a letter, or an apostrophe (the plain one, or the curly one as the transform writes it).
+/// A byte of a word: a letter (the transform numbers them from 0x60), or an apostrophe (the plain one, or the curly
+/// one as the transform writes it).
 fn is_word(byte: u32) -> bool {
-    (byte | 0x20).wrapping_sub(0x61) < 26 || byte == 0x27 || byte == 4
+    (byte | 0x20).wrapping_sub(0x60) < 26 || byte == 0x27 || byte == 4
 }
