@@ -102,12 +102,13 @@ impl Mixer {
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
-        let said = if REPEAT < inputs.len() { inputs[REPEAT] } else { 0 };
+        // An input that is not there says 0: `get`, where an index would need a check of its bounds.
+        let said = inputs.get(REPEAT).copied().unwrap_or(0);
         let sure = ((said.unsigned_abs() as usize + 511) >> 9).min(3) | if said > 0 { 4 } else { 0 };
         let kinds = (byte(1) >> 5) << 3 | (byte(0) >> 5);
         let mut held = 0;
         for at in HIGH {
-            held = held * 2 + (inputs[at] != 0) as usize;
+            held = held * 2 + (inputs.get(at).copied().unwrap_or(0) != 0) as usize;
         }
         [
             (byte(2) << 8) | partial,
@@ -121,7 +122,9 @@ impl Mixer {
     /// One stretched prediction from the models' stretched predictions.
     pub fn mix(&mut self, cx: &Context, inputs: &[i32]) -> i32 {
         let n = self.inputs;
-        self.seen.copy_from_slice(&inputs[..n]);
+        for (seen, input) in self.seen.iter_mut().zip(inputs) {
+            *seen = *input;
+        }
         let contexts = Self::choose(cx, inputs);
         let mut sum = 0;
         for set in 0..SETS {
@@ -134,7 +137,7 @@ impl Mixer {
     #[inline(never)]
     fn say(&mut self, set: usize, at: usize) -> i32 {
         self.chosen[set] = at;
-        let dot = dot(&self.weights[at..at + self.inputs], &self.seen);
+        let dot = self.weights.get(at..at + self.inputs).map_or(0, |weights| dot(weights, &self.seen));
         let said = ((dot >> 16) as i32).clamp(-2047, 2047);
         self.said[set] = said;
         said
@@ -156,12 +159,15 @@ impl Mixer {
         let error = ((bit << 16) as i32) - p as i32;
         let at = self.chosen[set];
         let slot = if n == 0 { 0 } else { at / n };
-        let count = self.counts[slot];
-        if count < CAP {
-            self.counts[slot] = count + 1;
+        let Some(count) = self.counts.get_mut(slot) else { return };
+        let seen = *count;
+        if seen < CAP {
+            *count = seen + 1;
         }
-        let speed = (FAST / (count as i64 + 1)).max(LEAST);
-        train(&mut self.weights[at..at + n], &self.seen, error as i64 * speed);
+        let speed = (FAST / (seen as i64 + 1)).max(LEAST);
+        if let Some(weights) = self.weights.get_mut(at..at + n) {
+            train(weights, &self.seen, error as i64 * speed);
+        }
     }
 }
 

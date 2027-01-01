@@ -142,7 +142,8 @@ impl Predictor {
         self.models.update(&self.cx, bit);
         self.mixer.update(&self.cx, bit);
         self.refine.update(&self.cx, bit);
-        let near = if self.part * 2 >= (1 << STEP) { self.node + 1 } else { self.node };
+        // The node is below NODES (a stretched prediction is below 4096): `min` lets the compiler see it.
+        let near = (if self.part * 2 >= (1 << STEP) { self.node + 1 } else { self.node }).min(NODES);
         let t = self.learnt[near];
         self.learnt[near] = if bit == 1 { t + (((1 << 30) - t) >> RATE) } else { t - (t >> RATE) };
         learn(&mut self.deep, self.deep_at, self.deep_part, DEEP_STEP, DEEP_LIMIT, &self.over, bit);
@@ -193,16 +194,17 @@ enum Way<'a> {
 fn pass(text: &[u8], back: &mut Vec<u8>, size: usize, choice: usize, way: &mut Way) {
     let mut predictor = Predictor::new(choice);
     for at in 0..size {
-        let known = if text.is_empty() { 0 } else { text[at] as u32 };
+        // The text is empty, or longer than `at` (`get`: no check of its bounds, and no other answer).
+        let known = text.get(at).copied().unwrap_or(0) as u32;
         let mut byte = 0;
         for shift in (0..8).rev() {
-            let p = predictor.predict(if text.is_empty() { back } else { &text[..at] });
+            let p = predictor.predict(if text.is_empty() { back } else { text.get(..at).unwrap_or(text) });
             let mut bit = (known >> shift) & 1;
             match way {
                 Way::Measure(costs, spent) => {
                     for (choice, sum) in spent.iter_mut().enumerate() {
                         let p = predictor.weigh(choice);
-                        *sum += costs[if bit == 1 { p } else { 65536 - p } as usize] as u64;
+                        *sum += costs.get(if bit == 1 { p } else { 65536 - p } as usize).copied().unwrap_or(0) as u64;
                     }
                 }
                 Way::Encode(coder) => coder.code(bit, p),

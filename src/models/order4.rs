@@ -56,9 +56,34 @@ pub fn moved(word: u32, bit: u32, rates: &[u32], top: u32, seen_bits: u32, limit
     let p = ((word >> seen_bits) & ((1 << top) - 1)) as i32;
     // The count goes towards 0 or towards the top of its bits.
     let target = (bit << top) as i32 - bit as i32;
-    let moved = p + (((target - p) as i64 * rates[seen as usize] as i64) >> 16) as i32;
+    let moved = p + (((target - p) as i64 * rates.get(seen as usize).copied().unwrap_or(0) as i64) >> 16) as i32;
     let seen = if seen < limit { seen + 1 } else { seen };
     ((moved as u32) << seen_bits) | seen
+}
+
+/// A model's two predictions, written where the frame gives them: a slice that the compiler cannot see is of two,
+/// taken apart by a pattern, which needs no check of its bounds (every model writes its predictions this way).
+#[inline]
+pub fn put(out: &mut [i32], first: i32, second: i32) {
+    if let [a, b, ..] = out {
+        *a = first;
+        *b = second;
+    }
+}
+
+/// The word at `at` of a table, read without a check of its bounds (a slot beyond the table, which no hash gives,
+/// would read 0).
+#[inline]
+pub fn word(table: &[u32], at: usize) -> u32 {
+    table.get(at).copied().unwrap_or(0)
+}
+
+/// The word at `at` of a table, written without a check of its bounds.
+#[inline]
+pub fn set(table: &mut [u32], at: usize, word: u32) {
+    if let Some(slot) = table.get_mut(at) {
+        *slot = word;
+    }
 }
 
 /// The table of slots with a check, which orders 4, 5, 6 and 8, the pair, the skip and the triple models share: each
@@ -91,7 +116,7 @@ impl Checked {
         // The context's own slot is worth 0, the best; another's is worth giving up the less it has seen.
         let mut least = u32::MAX;
         for way in 0..WAYS {
-            let word = self.slots[first ^ way] ^ self.check;
+            let word = word(&self.slots, first ^ way) ^ self.check;
             let worth = if word >> (32 - CHECK_BITS) == 0 { 0 } else { 1 + (word & SEEN_MASK) };
             if worth < least {
                 least = worth;
@@ -101,14 +126,13 @@ impl Checked {
                 break;
             }
         }
-        out[0] = 0;
-        out[1] = 0;
         if least == 0 {
-            let word = self.slots[self.slot];
+            let word = word(&self.slots, self.slot);
             let seen = (word & SEEN_MASK) as i32;
             let said = cx.scale.stretch((word >> (SEEN_BITS + 4)) & 0xFFF);
-            out[0] = said;
-            out[1] = said * seen / LIMIT as i32;
+            put(out, said, said * seen / LIMIT as i32);
+        } else {
+            put(out, 0, 0);
         }
     }
 
@@ -116,15 +140,17 @@ impl Checked {
     /// to is given up in its turn, however much it had seen.
     #[inline(never)]
     pub fn update(&mut self, bit: u32) {
-        let mut word = self.slots[self.slot];
+        let mut word = word(&self.slots, self.slot);
         if (word ^ self.check) >> (32 - CHECK_BITS) != 0 {
             for way in 1..WAYS {
-                let near = &mut self.slots[self.slot ^ way];
-                *near -= (*near & SEEN_MASK != 0) as u32;
+                if let Some(near) = self.slots.get_mut(self.slot ^ way) {
+                    *near -= (*near & SEEN_MASK != 0) as u32;
+                }
             }
             word = EMPTY;
         }
-        self.slots[self.slot] = self.check | moved(word, bit, &self.rates, 16, SEEN_BITS, LIMIT);
+        let word = self.check | moved(word, bit, &self.rates, 16, SEEN_BITS, LIMIT);
+        set(&mut self.slots, self.slot, word);
     }
 }
 

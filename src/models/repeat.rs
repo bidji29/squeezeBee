@@ -22,6 +22,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::order4::put;
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
@@ -102,10 +103,12 @@ impl Model {
 
     /// At the start of a byte: moves the matches on, or looks for one, and notes the place of the last bytes.
     fn step(&mut self, cx: &Context, history: &[u8]) {
+        // The history is read by `get`, which needs no check of its bounds: every place read is in it.
         let n = history.len();
+        let at = |place: usize| history.get(place).copied();
         for m in 0..2 {
             if self.length[m] > 0 {
-                if history[self.place[m]] == history[n - 1] {
+                if at(self.place[m]) == history.last().copied() {
                     self.place[m] += 1;
                     if self.length[m] < REACH {
                         self.length[m] += 1;
@@ -118,14 +121,18 @@ impl Model {
         if n >= SEED {
             let seed = cx.last8 & ((1u64 << (8 * SEED)) - 1);
             let slot = ((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize) << 1;
+            let Some([first, second]) = self.index.get_mut(slot..slot + 2) else { return };
+            let places = [*first as usize, *second as usize];
+            *second = *first;
+            *first = n as u32;
             if self.length[0] == 0 || self.length[1] == 0 {
-                for found in [self.index[slot] as usize, self.index[slot + 1] as usize] {
+                for found in places {
                     let free = if self.length[0] == 0 { 0 } else { 1 };
                     if found == 0 || self.length[free] > 0 || (self.length[1 - free] > 0 && self.place[1 - free] == found) {
                         continue;
                     }
                     let mut length = 0;
-                    while length < REACH && length < found && history[found - 1 - length] == history[n - 1 - length] {
+                    while length < REACH && length < found && at(found - 1 - length) == at(n - 1 - length) {
                         length += 1;
                     }
                     if length >= SEED {
@@ -134,8 +141,6 @@ impl Model {
                     }
                 }
             }
-            self.index[slot + 1] = self.index[slot];
-            self.index[slot] = n as u32;
         }
         // The longer of the two; of two as long, the one at the more recent place.
         let long = if self.length[1] > self.length[0] || (self.length[1] == self.length[0] && self.place[1] > self.place[0]) {
@@ -143,7 +148,7 @@ impl Model {
         } else {
             0
         };
-        let byte = |m: usize| if self.length[m] > 0 { history[self.place[m]] as u32 | 256 } else { 0 };
+        let byte = |m: usize| if self.length[m] > 0 { at(self.place[m]).unwrap_or(0) as u32 | 256 } else { 0 };
         self.longer = self.length[long];
         self.foretold = byte(long);
         let other = byte(1 - long);
@@ -165,22 +170,20 @@ impl Model {
         let bit = cx.bit;
         if self.foretold >> (8 - bit) != cx.partial {
             self.expected = 2;
-            out[0] = 0;
-            out[1] = 0;
+            put(out, 0, 0);
             return;
         }
         self.expected = (self.foretold >> (7 - bit)) & 1;
         self.slot = (self.view * CLASSES + class(self.longer)) * 8 + bit as usize;
         let h = ((self.foretold & 0xFF) << 8 | (cx.last4 & 0xFF)).wrapping_mul(0x9E37_79B1) >> (32 - SIDE_BITS + 3);
         self.side_slot = ((h << 3) | bit) as usize;
-        let first = cx.scale.stretch(self.sure[self.slot] as u32 >> 4);
-        let second = cx.scale.stretch(self.side[self.side_slot] as u32 >> 4);
+        let count = |table: &[u16], at: usize| cx.scale.stretch(table.get(at).copied().unwrap_or(0) as u32 >> 4);
+        let first = count(&self.sure, self.slot);
+        let second = count(&self.side, self.side_slot);
         if self.expected == 1 {
-            out[0] = first;
-            out[1] = second;
+            put(out, first, second);
         } else {
-            out[0] = -first;
-            out[1] = -second;
+            put(out, -first, -second);
         }
     }
 
@@ -189,7 +192,7 @@ impl Model {
             return;
         }
         let came = bit == self.expected;
-        for count in [&mut self.sure[self.slot], &mut self.side[self.side_slot]] {
+        for count in [self.sure.get_mut(self.slot), self.side.get_mut(self.side_slot)].into_iter().flatten() {
             let p = *count as u32;
             *count = if came { p + ((65535 - p) >> RATE) } else { p - (p >> RATE) } as u16;
         }

@@ -53,8 +53,10 @@ impl Refine {
         }
         let table = |bits: u32| {
             let mut t = vec![0u32; CUTS << bits];
-            for chunk in t.chunks_mut(CUTS) {
-                chunk.copy_from_slice(&row);
+            for chunk in t.chunks_exact_mut(CUTS) {
+                for (slot, cut) in chunk.iter_mut().zip(row) {
+                    *slot = cut;
+                }
             }
             t
         };
@@ -109,9 +111,11 @@ impl Refine {
 
 /// The probability, out of 65536, on the line between the two cuts at `at`, `part` steps out of 2^step past the first.
 /// The frame's own correction reads and teaches its lines by this function and the next: one copy of each.
+/// The two cuts are taken once, as a slice of two (`get`, which needs no check of its bounds).
 #[inline(never)]
 pub fn line(table: &[u32], at: usize, part: u32, step: u32) -> i32 {
-    (((table[at] >> 16) * ((1 << step) - part) + (table[at + 1] >> 16) * part) >> step) as i32
+    let Some(&[below, above]) = table.get(at..at + 2) else { return 0 };
+    (((below >> 16) * ((1 << step) - part) + (above >> 16) * part) >> step) as i32
 }
 
 /// The two cuts at `at` move towards the bit, each by its share of the line.
@@ -119,10 +123,10 @@ pub fn line(table: &[u32], at: usize, part: u32, step: u32) -> i32 {
 pub fn learn(table: &mut [u32], at: usize, part: u32, step: u32, limit: u32, over: &[u32], bit: u32) {
     let target = if bit == 1 { (1i64 << 22) - 1 } else { 0 };
     let mut share = (1i64 << step) - part as i64;
-    for slot in table[at..at + 2].iter_mut() {
+    for slot in table.get_mut(at..at + 2).into_iter().flatten() {
         let count = *slot & 1023;
         let p = (*slot >> 10) as i64;
-        let p = p + (((target - p) * over[count as usize] as i64 * share) >> (16 + step));
+        let p = p + (((target - p) * over.get(count as usize).copied().unwrap_or(0) as i64 * share) >> (16 + step));
         *slot = (p as u32) << 10 | if count < limit { count + 1 } else { count };
         share = part as i64;
     }

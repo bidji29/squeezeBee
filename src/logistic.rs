@@ -8,34 +8,32 @@
 //! Both are tables, filled when the program starts, with the four operations alone (the program has no
 //! mathematical library): the same tables on every machine.
 
-use alloc::vec::Vec;
+use alloc::boxed::Box;
 
+/// The tables are arrays of a fixed size: an index the compiler sees is below 4096 needs no check of its bounds.
 pub struct Scale {
-    squash: Vec<u16>,
-    fine: Vec<u16>,
-    stretch: Vec<i16>,
+    squash: Box<[u16; 4096]>,
+    fine: Box<[u16; 4096]>,
+    stretch: Box<[i16; 4096]>,
 }
 
 impl Scale {
     pub fn new() -> Self {
-        let mut squash = Vec::with_capacity(4096);
-        for d in -2048i32..2048 {
-            let p = (4096.0 / (1.0 + exp(-(d as f64) / 256.0)) + 0.5) as u32;
-            squash.push(p.clamp(1, 4095) as u16);
-        }
-        let mut fine = Vec::with_capacity(4096);
-        for d in -2048i32..2048 {
-            let p = (65536.0 / (1.0 + exp(-(d as f64) / 256.0)) + 0.5) as u32;
-            fine.push(p.clamp(1, 65535) as u16);
+        let mut squash = Box::new([0u16; 4096]);
+        let mut fine = Box::new([0u16; 4096]);
+        for (at, (slot, fine)) in squash.iter_mut().zip(fine.iter_mut()).enumerate() {
+            let e = 1.0 + exp(-((at as i32 - 2048) as f64) / 256.0);
+            *slot = ((4096.0 / e + 0.5) as u32).clamp(1, 4095) as u16;
+            *fine = ((65536.0 / e + 0.5) as u32).clamp(1, 65535) as u16;
         }
         // stretch(p): the first step whose squash reaches p.
-        let mut stretch = Vec::with_capacity(4096);
+        let mut stretch = Box::new([0i16; 4096]);
         let mut d = 0usize;
-        for p in 0..4096u32 {
-            while d < 4095 && (squash[d] as u32) < p {
+        for (p, slot) in stretch.iter_mut().enumerate() {
+            while d < 4095 && (squash[d] as usize) < p {
                 d += 1;
             }
-            stretch.push((d as i32 - 2048) as i16);
+            *slot = (d as i32 - 2048) as i16;
         }
         // A count at the top of its range is as sure as one at the bottom: the far ends are a pair.
         stretch[4095] = 2047;

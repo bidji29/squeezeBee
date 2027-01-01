@@ -13,7 +13,7 @@
 
 use alloc::vec::Vec;
 
-use super::order4::{filled, moved, rates};
+use super::order4::{filled, moved, put, rates, set, word};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
@@ -55,17 +55,21 @@ impl Model {
     pub fn predict(&mut self, cx: &Context, _history: &[u8], out: &mut [i32]) {
         let context = (cx.last4 << 8) | cx.partial;
         self.slot = (context.wrapping_mul(SPREAD) >> (32 - BITS)) as usize;
-        let word = self.slots[self.slot];
+        let word = word(&self.slots, self.slot);
         // Both counts as probabilities out of 4096.
-        out[0] = cx.scale.stretch((word >> FAST_SHIFT) << (12 - FAST_BITS));
-        out[1] = cx.scale.stretch((word >> (SEEN_BITS + SLOW_BITS - 12)) & 0xFFF);
+        put(
+            out,
+            cx.scale.stretch((word >> FAST_SHIFT) << (12 - FAST_BITS)),
+            cx.scale.stretch((word >> (SEEN_BITS + SLOW_BITS - 12)) & 0xFFF),
+        );
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
-        let word = self.slots[self.slot];
+        let word = word(&self.slots, self.slot);
         let fast = word >> FAST_SHIFT;
         let fast = if bit == 1 { fast + (((1 << FAST_BITS) - fast) >> FAST) } else { fast - (fast >> FAST) };
         // The slow count and the counter move as every model's do.
-        self.slots[self.slot] = (fast << FAST_SHIFT) | moved(word, bit, &self.rates, SLOW_BITS, SEEN_BITS, LIMIT);
+        let word = (fast << FAST_SHIFT) | moved(word, bit, &self.rates, SLOW_BITS, SEEN_BITS, LIMIT);
+        set(&mut self.slots, self.slot, word);
     }
 }
