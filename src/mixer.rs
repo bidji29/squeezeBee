@@ -13,6 +13,12 @@
 //! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
 //! inputs are cautious, and what they say together is surer than their average).
 //!
+//! The first set is chosen by where the line and the word stand (see `place`): the column as the data shows it,
+//! how far that is from the width of the line before, and how many letters the word being written has. None of
+//! the bytes just before says that: near the width a line feed comes where a space would have, and a long word
+//! is less likely to go on there than a short one. (It took the place of a set chosen by the byte three back:
+//! measured on the whole corpus, some 0.18 % smaller.)
+//!
 //! The fourth set is chosen by what the match model says (how sure its learnt prediction is, in four classes,
 //! the first when it has no match, and which bit it foretells), by the kind of each of the last two bytes (its
 //! three high bits), and by the bits of this byte known so far. Where a sure match holds, the other models count
@@ -96,9 +102,9 @@ impl Mixer {
         }
     }
 
-    /// The context each set of weights is chosen by: one of the last three whole bytes, or the match model's
-    /// word with the kinds of the last two, or which long contexts have been seen, and the bits of the current byte
-    /// known so far (which also give the bit's place).
+    /// The context each set of weights is chosen by: the place in the line and the word, or one of the last two
+    /// whole bytes, or the match model's word with the kinds of the last two, or which long contexts have been
+    /// seen, and the bits of the current byte known so far (which also give the bit's place).
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
@@ -111,7 +117,7 @@ impl Mixer {
             held = held * 2 + (inputs.get(at).copied().unwrap_or(0) != 0) as usize;
         }
         [
-            (byte(2) << 8) | partial,
+            (place(cx) << 8) | partial,
             (byte(0) << 8) | partial,
             (byte(1) << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
@@ -169,6 +175,24 @@ impl Mixer {
             train(weights, &self.seen, error as i64 * speed);
         }
     }
+}
+
+/// Where the line and the word stand, in 256 classes: the column as the data shows it, in steps of eight (16
+/// classes, the last for 120 and beyond); how far it is still from the width of the line before, in steps of four
+/// (4 classes, the last for 12 and more); and how many letters the word being written has (0, 1 or 2, 3 or 4, 5 and
+/// more), of the last seven bytes, a word of the transform counting for one.
+fn place(cx: &Context) -> usize {
+    let mut letters = 0;
+    while letters < 7 {
+        let b = (cx.last8 >> (8 * letters)) as u32 & 0xFF;
+        if !((b | 0x20).wrapping_sub(0x61) < 26 || b == 0x27 || b == 4 || b >= 128) {
+            break;
+        }
+        letters += 1;
+    }
+    let column = (cx.shown.min(127) >> 3) as usize;
+    let left = (cx.above_shown.saturating_sub(cx.shown) as usize).min(15) >> 2;
+    column << 4 | left << 2 | ((letters + 1) >> 1).min(3)
 }
 
 /// The weighted sum of the inputs.
