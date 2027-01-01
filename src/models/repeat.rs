@@ -27,11 +27,12 @@ use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
 
-/// How many of the last bytes are hashed to find an earlier place.
-const SEED: usize = 7;
+/// How many of the last bytes are hashed to find an earlier place: two, so that short matches are found too (the
+/// walk back measures each, and the learnt counts say what a short one is worth).
+const SEED: usize = 2;
 
-/// The index holds 2^BITS pairs of places.
-const BITS: u32 = 22;
+/// The index holds 2^BITS pairs of places: as many as two bytes can tell apart, small enough to stay in the cache.
+const BITS: u32 = 16;
 
 /// A match is not measured beyond this length.
 const REACH: usize = 400;
