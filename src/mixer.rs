@@ -27,6 +27,10 @@
 //! The fifth set is chosen by which of the long contexts have an opinion (see HIGH), and by the bits of this byte
 //! known so far: a context never seen says 0, and the others must then count for more.
 //!
+//! The sixth set is chosen by whether the text stands inside a quotation (no quote seen yet, inside, outside: the
+//! mixer notes it itself from the quotes written so far), by the kind of the byte before (its three high bits) and
+//! by the bits of this byte known so far: the models are not worth the same in what is said as around it.
+//!
 //! What is done for each set is written once and called (`say`, `learn`): the program is counted too.
 
 use alloc::vec;
@@ -36,10 +40,10 @@ use crate::context::Context;
 use crate::models::{order2, order3, order4, order6, pair};
 
 /// How many sets of weights are chosen at each bit, each by its own context.
-const SETS: usize = 5;
+const SETS: usize = 6;
 
 /// How many contexts each chooser tells apart.
-const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256];
+const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256, 3 * 8 * 256];
 
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
 const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
@@ -78,6 +82,8 @@ pub struct Mixer {
     /// Where the weights chosen for this bit start, for each set, and what each set predicted (stretched).
     chosen: [usize; SETS],
     said: [i32; SETS],
+    /// 0: no quote seen yet; 1: inside a quotation; 2: outside, after one closed.
+    quote: usize,
 }
 
 impl Mixer {
@@ -99,13 +105,14 @@ impl Mixer {
             seen: vec![0; inputs],
             chosen: [0; SETS],
             said: [0; SETS],
+            quote: 0,
         }
     }
 
     /// The context each set of weights is chosen by: the place in the line and the word, or one of the last two
     /// whole bytes, or the match model's word with the kinds of the last two, or which long contexts have been
     /// seen, and the bits of the current byte known so far (which also give the bit's place).
-    fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
+    fn choose(cx: &Context, inputs: &[i32], quote: usize) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
         // An input that is not there says 0: `get`, where an index would need a check of its bounds.
@@ -122,6 +129,7 @@ impl Mixer {
             (byte(1) << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
+            (quote << 11) | ((byte(0) >> 5) << 8) | partial,
         ]
     }
 
@@ -131,7 +139,12 @@ impl Mixer {
         for (seen, input) in self.seen.iter_mut().zip(inputs) {
             *seen = *input;
         }
-        let contexts = Self::choose(cx, inputs);
+        // The transform writes the curly quotes as 6 (opening) and 7 (closing).
+        let last = cx.last4 & 0xFF;
+        if cx.bit == 0 && (last == 6 || last == 7) {
+            self.quote = last as usize - 5;
+        }
+        let contexts = Self::choose(cx, inputs, self.quote);
         let mut sum = 0;
         for set in 0..SETS {
             sum += self.say(set, self.bases[set] + contexts[set] * n);
