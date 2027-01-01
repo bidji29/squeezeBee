@@ -67,13 +67,18 @@ impl Refine {
     }
 
     /// The context of each table: the bits of the current byte with the last byte, with a hash of the last two
-    /// bytes, with a hash of the last three.
+    /// bytes, with a hash of the word being written and the kind of the last byte.
     fn choose(cx: &Context) -> [usize; TABLES + 1] {
         let partial = cx.partial;
         let one = (cx.last4 & 0xFF) << 8 | partial;
         let two = (cx.last4 & 0xFFFF).wrapping_mul(0x9E37_79B1).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
             >> (32 - BITS[1]);
-        let three = (cx.last4 & 0xFF_FFFF).wrapping_mul(0x85EB_CA6B).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
+        let last = cx.last4 & 0xFF;
+        let kind = if last >= 128 { 6 } else if last == 10 { 4 } else if last == 32 { 3 }
+            else if last.wrapping_sub(0x61) < 26 { 0 } else if last.wrapping_sub(0x41) < 26 { 1 }
+            else if last.wrapping_sub(0x30) < 10 { 2 } else { 5 };
+        let key = cx.word ^ (kind + 1u32).wrapping_mul(0x9E37_79B1);
+        let three = key.wrapping_mul(0x85EB_CA6B).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
             >> (32 - BITS[2]);
         [one as usize, two as usize, three as usize, 0]
     }
