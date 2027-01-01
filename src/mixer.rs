@@ -27,6 +27,9 @@
 //! The fifth set is chosen by which of the long contexts have an opinion (see HIGH), and by the bits of this byte
 //! known so far: a context never seen says 0, and the others must then count for more.
 //!
+//! The sixth set is chosen by the word before the one being written (nine bits of its hash) and by the bits of
+//! this byte known so far: which models are worth listening to after "the" is not what they are worth after "said".
+//!
 //! What is done for each set is written once and called (`say`, `learn`): the program is counted too.
 
 use alloc::vec;
@@ -36,10 +39,10 @@ use crate::context::Context;
 use crate::models::{order2, order3, order4, order6, pair};
 
 /// How many sets of weights are chosen at each bit, each by its own context.
-const SETS: usize = 5;
+const SETS: usize = 6;
 
 /// How many contexts each chooser tells apart.
-const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256];
+const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256, 512 * 256];
 
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
 const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
@@ -104,7 +107,7 @@ impl Mixer {
 
     /// The context each set of weights is chosen by: the place in the line and the word, or one of the last two
     /// whole bytes, or the match model's word with the kinds of the last two, or which long contexts have been
-    /// seen, and the bits of the current byte known so far (which also give the bit's place).
+    /// seen, or the word before, and the bits of the current byte known so far (which also give the bit's place).
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
@@ -122,6 +125,7 @@ impl Mixer {
             (byte(1) << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
+            (((cx.before >> 23) as usize) << 8) | partial,
         ]
     }
 
