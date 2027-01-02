@@ -102,8 +102,8 @@ impl Mixer {
         }
     }
 
-    /// The context each set of weights is chosen by: the place in the line and the word, or one of the last two
-    /// whole bytes, or the match model's word with the kinds of the last two, or which long contexts have been
+    /// The context each set of weights is chosen by: the place in the line and the word, or the last whole byte,
+    /// or the frequent word just before the one being written, or the match model's word with the kinds of the last two, or which long contexts have been
     /// seen, and the bits of the current byte known so far (which also give the bit's place).
     fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
         let partial = cx.partial as usize;
@@ -116,10 +116,11 @@ impl Mixer {
         for at in HIGH {
             held = held * 2 + (inputs.get(at).copied().unwrap_or(0) != 0) as usize;
         }
+        let (place, word) = place(cx);
         [
-            (place(cx) << 8) | partial,
+            (place << 8) | partial,
             (byte(0) << 8) | partial,
-            (byte(1) << 8) | partial,
+            (word << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
         ]
@@ -181,19 +182,30 @@ impl Mixer {
 /// classes, the last for 120 and beyond); how far it is still from the width of the line before, in steps of four
 /// (4 classes, the last for 12 and more); and how many letters the word being written has (0, 1 or 2, 3 or 4, 5 and
 /// more), of the last seven bytes, a word of the transform counting for one.
-fn place(cx: &Context) -> usize {
+///
+/// With it, the frequent word just before the one being written (see BEFORE), after one space and a capital's
+/// marker if any: 1 and more for such a word, 0 for any other.
+fn place(cx: &Context) -> (usize, usize) {
+    let byte = |at: u32| cx.last8.checked_shr(8 * at).unwrap_or(0) as u32 & 0xFF;
     let mut letters = 0;
     while letters < 7 {
-        let b = (cx.last8 >> (8 * letters)) as u32 & 0xFF;
+        let b = byte(letters);
         if !((b | 0x20).wrapping_sub(0x61) < 26 || b == 0x27 || b == 4 || b >= 128) {
             break;
         }
         letters += 1;
     }
+    let at = letters + (byte(letters).wrapping_sub(2) < 2) as u32;
+    let word = byte(at + 1).wrapping_sub(128);
+    let word = if byte(at) == 0x20 && BEFORE.checked_shr(word).unwrap_or(0) & 1 != 0 { word as usize + 1 } else { 0 };
     let column = (cx.shown.min(127) >> 3) as usize;
     let left = (cx.above_shown.saturating_sub(cx.shown) as usize).min(15) >> 2;
-    column << 4 | left << 2 | ((letters + 1) >> 1).min(3)
+    (column << 4 | left << 2 | ((letters + 1) >> 1).min(3) as usize, word)
 }
+
+/// The words of the transform (their numbers from 128) after which the models are not worth the same: the article,
+/// the pronouns and the prepositions, one bit each.
+const BEFORE: u128 = 0x70AA_0000_0000_0000_6EB0_4FFF_5000_00F4;
 
 /// The weighted sum of the inputs.
 #[inline(never)]
