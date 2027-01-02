@@ -6,9 +6,12 @@
 //!
 //! What a model is worth depends on where the coding stands, so there are several sets of weights, each chosen
 //! by a small context of its own (see `choose`). Each set makes its own mixed prediction; the mixer's answer is
-//! their average. What a set learns from is the error of a prediction that lies between the two, a quarter its own
-//! and three quarters the average (see `update`): the average is what is coded, so the sets learn mostly to
-//! complete one another, and the part of its own keeps each from drifting where the others make up for it.
+//! a second layer's weighted sum of them, its weights chosen by the kinds of the last three bytes and the bits of this
+//! byte known so far, starting at the plain average and learning slowly (measured on the whole corpus: some 2,900
+//! bytes smaller than the average, before its code). What a set learns from is the error of a prediction that lies
+//! between its own and their average, a quarter its own and three quarters the average (see `update`): the sets
+//! learn mostly to complete one another, and the part of its own keeps each from drifting where the others make up
+//! for it.
 //!
 //! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
 //! inputs are cautious, and what they say together is surer than their average). Each set has one input more than
@@ -75,6 +78,14 @@ const LEAST: i64 = 4;
 /// The count stops here: past it the rate is the least one for good.
 const CAP: u16 = 1023;
 
+/// How many contexts the second layer tells apart: the kinds of the last three bytes (their three high bits), and
+/// the bits of this byte known so far (its weights some 3 MB).
+const TOP: usize = 512 * 256;
+
+/// The second layer's error (out of 2^16) times a set's prediction is shifted down by this much, with `train`'s
+/// own shift, before it moves a weight: it learns slowly (measured: slower or faster, some 600 bytes larger).
+const TOP_SLOW: u32 = 1;
+
 pub struct Mixer {
     inputs: usize,
     /// All the weights: for each set, for each of its contexts, one weight per input.
@@ -88,6 +99,11 @@ pub struct Mixer {
     /// Where the weights chosen for this bit start, for each set, and what each set predicted (stretched).
     chosen: [usize; SETS],
     said: [i32; SETS],
+    /// The second layer: for each of its contexts, one weight per set, all starting at the plain average.
+    top: Vec<i32>,
+    /// Where the second layer's weights chosen for this bit start, and what it predicted (stretched).
+    top_at: usize,
+    mixed: i32,
 }
 
 impl Mixer {
@@ -110,14 +126,17 @@ impl Mixer {
             seen: vec![BIAS; inputs],
             chosen: [0; SETS],
             said: [0; SETS],
+            top: vec![ONE / SETS as i32; TOP * SETS],
+            top_at: 0,
+            mixed: 0,
         }
     }
 
     /// The context each set of weights is chosen by: the place in the line and the word, or one of the last two
     /// whole bytes, or the match model's word with the kinds of the last two, or which long contexts have been
     /// seen, or a hash of the third and fourth bytes back, and the bits of the current byte known so far (which also
-    /// give the bit's place).
-    fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS] {
+    /// give the bit's place). Last, the second layer's: the kinds of the last three bytes and the bits known so far.
+    fn choose(cx: &Context, inputs: &[i32]) -> [usize; SETS + 1] {
         let partial = cx.partial as usize;
         let byte = |back: u32| ((cx.last4 >> (8 * back)) & 0xFF) as usize;
         // An input that is not there says 0: `get`, where an index would need a check of its bounds.
@@ -135,6 +154,7 @@ impl Mixer {
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
             ((((((cx.last4 >> 16) & 0xFFFF).wrapping_mul(0x9E37_79B1) as u64) * 312) >> 32) as usize) << 8 | partial,
+            (byte(2) >> 5) << 14 | (kinds << 8) | partial,
         ]
     }
 
@@ -145,11 +165,14 @@ impl Mixer {
             *seen = *input;
         }
         let contexts = Self::choose(cx, inputs);
-        let mut sum = 0;
         for set in 0..SETS {
-            sum += self.say(set, self.bases[set] + contexts[set] * n);
+            self.say(set, self.bases[set] + contexts[set] * n);
         }
-        sum / SETS as i32
+        let at = contexts[SETS] * SETS;
+        self.top_at = at;
+        let dot = self.top.get(at..at + SETS).map_or(0, |w| dot(w, &self.said));
+        self.mixed = ((dot >> 16) as i32).clamp(-2047, 2047);
+        self.mixed
     }
 
     /// What one set says, with its weights that start at `at`.
@@ -162,9 +185,16 @@ impl Mixer {
         said
     }
 
-    /// Told the bit that came, before the context moves on. Each set learns from the error of a quarter of what it
-    /// said and three quarters of what they all said, on the stretched scale.
+    /// Told the bit that came, before the context moves on. The second layer learns from the error of what it said.
+    /// Each set learns from the error of a quarter of what it said and three quarters of what they all said, their
+    /// plain average, on the stretched scale (measured: taught by the second layer's answer, or more by their own
+    /// error, the sets did worse).
     pub fn update(&mut self, cx: &Context, bit: u32) {
+        let error = ((bit << 16) as i32 - cx.scale.squash_fine(self.mixed) as i32) as i64;
+        let at = self.top_at;
+        if let Some(weights) = self.top.get_mut(at..at + SETS) {
+            train(weights, &self.said, error >> TOP_SLOW);
+        }
         let all = self.said.iter().sum::<i32>() / SETS as i32;
         for set in 0..SETS {
             self.learn(cx.scale.squash_fine((self.said[set] + all * 3) >> 2), set, bit);
