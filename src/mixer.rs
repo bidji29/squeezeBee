@@ -64,6 +64,10 @@ const FAST: i64 = 128;
 const LEAST: i64 = 3;
 /// The count stops here: past it the rate is the least one for good.
 const CAP: u16 = 1023;
+/// A context met for the first time takes the weights of the set that has learnt most at this bit (see `inherit`),
+/// and starts as if it had had this many updates: learnt weights want a lower first rate (measured: 4 better than 0,
+/// 8 or 16).
+const KSTART: u16 = 4;
 
 pub struct Mixer {
     inputs: usize,
@@ -132,11 +136,51 @@ impl Mixer {
             *seen = *input;
         }
         let contexts = Self::choose(cx, inputs);
+        if n > 0 {
+            self.inherit(&contexts);
+        }
         let mut sum = 0;
         for set in 0..SETS {
             sum += self.say(set, self.bases[set] + contexts[set] * n);
         }
         sum / SETS as i32
+    }
+
+    /// A context met for the first time starts from weights already learnt, not from START: those of the set whose
+    /// context at this bit has had the most updates. (Measured on the whole corpus against the weights of the same
+    /// set's plainer context, the bits of the byte alone: this was better.)
+    #[inline(never)]
+    fn inherit(&mut self, contexts: &[usize; SETS]) {
+        let n = self.inputs;
+        let mut slots = [0; SETS];
+        let mut from = 0;
+        let mut most = 0;
+        let mut slot = 0;
+        for set in 0..SETS {
+            slots[set] = slot + contexts[set];
+            slot += SIZES[set];
+            let c = self.counts.get(slots[set]).copied().unwrap_or(0);
+            if c > most {
+                most = c;
+                from = slots[set];
+            }
+        }
+        if most == 0 {
+            return;
+        }
+        for to in slots {
+            if let Some(c) = self.counts.get_mut(to) {
+                if *c == 0 {
+                    *c = KSTART;
+                    for i in 0..n {
+                        let w = self.weights.get(from * n + i).copied().unwrap_or(START);
+                        if let Some(d) = self.weights.get_mut(to * n + i) {
+                            *d = w;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// What one set says, with its weights that start at `at`.
