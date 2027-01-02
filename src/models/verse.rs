@@ -16,11 +16,12 @@
 //! The counts are order 2's kind: 22 bits and a counter of the bits seen, in one 32-bit word, a new count moving
 //! fast and an old one slowly. Each context is spread over 2^BITS counts of its own by a multiplication, and
 //! two contexts that land on the same count share it. The stretched prediction is scaled by the counter as
-//! in the word model, from 96/64 for a new count down to 48/64 at LIMIT.
+//! in the word model, from 96/64 for a new count down to 48/64 at LIMIT. A table of such counts is `Counts`, and the
+//! speech model keeps one too: the same path for the three.
 
 use alloc::vec::Vec;
 
-use super::order4::{filled, moved, rates};
+use super::order4::{filled, moved, put, rates, set, word};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 2;
@@ -32,7 +33,7 @@ const LIMIT: u32 = 60;
 const SEEN_BITS: u32 = 10;
 const SEEN_MASK: u32 = (1 << SEEN_BITS) - 1;
 
-/// Each of the two tables holds 2^BITS counts.
+/// Each table holds 2^BITS counts, 16 MB.
 const BITS: u32 = 22;
 
 /// A column, or a width, beyond this one is taken for this one.
@@ -41,18 +42,48 @@ const WIDEST: u32 = 127;
 /// An odd multiplier that sends each 32-bit context to its own 32-bit value, whose high bits are the slot.
 const SPREAD: u32 = 0x9E37_79B1;
 
-pub struct Model {
+/// A table of 2^BITS counts, each context spread over it by a multiplication: the verse model keeps two, the
+/// speech model one.
+pub struct Counts {
     counts: Vec<u32>,
     /// 131072 / (2 seen + 3), for each value of the counter.
     rates: Vec<u32>,
+    slot: usize,
+}
+
+impl Counts {
+    #[inline(never)]
+    pub fn new() -> Self {
+        Counts { counts: filled(1 << 31, 1 << BITS), rates: rates(LIMIT), slot: 0 }
+    }
+
+    /// The bits of this byte known so far are mixed with `context`, the whole bytes' part; the count they choose,
+    /// stretched and scaled by its counter.
+    #[inline(never)]
+    pub fn predict(&mut self, context: u32, cx: &Context) -> i32 {
+        let context = context.wrapping_add(cx.partial.wrapping_mul(0x632B_E5AB));
+        self.slot = (context.wrapping_mul(SPREAD) >> (32 - BITS)) as usize;
+        let word = word(&self.counts, self.slot);
+        let seen = (word & SEEN_MASK) as i32;
+        cx.scale.stretch(word >> 20) * (96 - 48 * seen / LIMIT as i32) / 64
+    }
+
+    #[inline(never)]
+    pub fn update(&mut self, bit: u32) {
+        let word = moved(word(&self.counts, self.slot), bit, &self.rates, 22, SEEN_BITS, LIMIT);
+        set(&mut self.counts, self.slot, word);
+    }
+}
+
+pub struct Model {
+    tables: [Counts; OUTPUTS],
     /// What the whole bytes say of each context, worked out at a byte's start.
     bases: [u32; OUTPUTS],
-    slots: [usize; OUTPUTS],
 }
 
 impl Model {
     pub fn new() -> Self {
-        Model { counts: filled(1 << 31, OUTPUTS << BITS), rates: rates(LIMIT), bases: [0; OUTPUTS], slots: [0; OUTPUTS] }
+        Model { tables: [Counts::new(), Counts::new()], bases: [0; OUTPUTS] }
     }
 
     /// The context has the column and the widths: `history` is not read.
@@ -63,19 +94,13 @@ impl Model {
             let before = cx.above_shown.min(WIDEST);
             self.bases = [(shown << 8) | last, (1 << 24) | (before << 16) | (shown << 8) | (last >> 5)];
         }
-        for which in 0..OUTPUTS {
-            let context = self.bases[which].wrapping_add(cx.partial.wrapping_mul(0x632B_E5AB));
-            let slot = (which << BITS) + (context.wrapping_mul(SPREAD) >> (32 - BITS)) as usize;
-            self.slots[which] = slot;
-            let word = self.counts[slot];
-            let seen = (word & SEEN_MASK) as i32;
-            out[which] = cx.scale.stretch(word >> 20) * (96 - 48 * seen / LIMIT as i32) / 64;
-        }
+        let [column, width] = &mut self.tables;
+        put(out, column.predict(self.bases[0], cx), width.predict(self.bases[1], cx));
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
-        for &slot in self.slots.iter() {
-            self.counts[slot] = moved(self.counts[slot], bit, &self.rates, 22, SEEN_BITS, LIMIT);
+        for table in self.tables.iter_mut() {
+            table.update(bit);
         }
     }
 }
