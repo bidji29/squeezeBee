@@ -46,7 +46,7 @@ const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + orde
 
 /// Where the counts of orders 4, 5 and 8 and of the pair, skip and triple models are among the inputs, unscaled: each
 /// is 0 when its context has not been seen. (A model added or taken away before them moves these places.)
-const HIGH: [usize; 6] = [3, 5, 10, 11, 15, 17];
+const HIGH: [usize; 6] = [3, 5, 10, 11, 15, 18];
 
 /// A weight of 1 is 2^16; every weight starts at a sixth.
 const ONE: i32 = 1 << 16;
