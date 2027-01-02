@@ -41,6 +41,18 @@ const SETS: usize = 5;
 /// How many contexts each chooser tells apart.
 const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256];
 
+/// Where each set's contexts start among all the contexts, and how many there are in all.
+const BASES: [usize; SETS] = {
+    let mut bases = [0; SETS];
+    let mut set = 1;
+    while set < SETS {
+        bases[set] = bases[set - 1] + SIZES[set - 1];
+        set += 1;
+    }
+    bases
+};
+const SLOTS: usize = BASES[SETS - 1] + SIZES[SETS - 1];
+
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
 const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
 
@@ -71,11 +83,9 @@ pub struct Mixer {
     weights: Vec<i32>,
     /// For each set, for each of its contexts, how many updates its weights have had.
     counts: Vec<u16>,
-    /// Where each set's contexts start in `weights`.
-    bases: [usize; SETS],
     /// The inputs of the bit being coded.
     seen: Vec<i32>,
-    /// Where the weights chosen for this bit start, for each set, and what each set predicted (stretched).
+    /// Which context of all was chosen for this bit, for each set, and what each set predicted (stretched).
     chosen: [usize; SETS],
     said: [i32; SETS],
 }
@@ -83,19 +93,10 @@ pub struct Mixer {
 impl Mixer {
     /// A mixer for `inputs` predictions at each bit.
     pub fn new(inputs: usize) -> Self {
-        let mut bases = [0; SETS];
-        let mut total = 0;
-        let mut slots = 0;
-        for set in 0..SETS {
-            slots += SIZES[set];
-            bases[set] = total;
-            total += SIZES[set] * inputs;
-        }
         Mixer {
             inputs,
-            weights: vec![START; total],
-            counts: vec![0; slots],
-            bases,
+            weights: vec![START; SLOTS * inputs],
+            counts: vec![0; SLOTS],
             seen: vec![0; inputs],
             chosen: [0; SETS],
             said: [0; SETS],
@@ -127,22 +128,22 @@ impl Mixer {
 
     /// One stretched prediction from the models' stretched predictions.
     pub fn mix(&mut self, cx: &Context, inputs: &[i32]) -> i32 {
-        let n = self.inputs;
         for (seen, input) in self.seen.iter_mut().zip(inputs) {
             *seen = *input;
         }
         let contexts = Self::choose(cx, inputs);
         let mut sum = 0;
         for set in 0..SETS {
-            sum += self.say(set, self.bases[set] + contexts[set] * n);
+            sum += self.say(set, BASES[set] + contexts[set]);
         }
         sum / SETS as i32
     }
 
-    /// What one set says, with its weights that start at `at`.
+    /// What one set says, with the weights of its context `slot` among all.
     #[inline(never)]
-    fn say(&mut self, set: usize, at: usize) -> i32 {
-        self.chosen[set] = at;
+    fn say(&mut self, set: usize, slot: usize) -> i32 {
+        self.chosen[set] = slot;
+        let at = slot * self.inputs;
         let dot = self.weights.get(at..at + self.inputs).map_or(0, |weights| dot(weights, &self.seen));
         let said = ((dot >> 16) as i32).clamp(-2047, 2047);
         self.said[set] = said;
@@ -163,8 +164,8 @@ impl Mixer {
     fn learn(&mut self, p: u32, set: usize, bit: u32) {
         let n = self.inputs;
         let error = ((bit << 16) as i32) - p as i32;
-        let at = self.chosen[set];
-        let slot = if n == 0 { 0 } else { at / n };
+        let slot = self.chosen[set];
+        let at = slot * n;
         let Some(count) = self.counts.get_mut(slot) else { return };
         let seen = *count;
         if seen < CAP {
@@ -196,7 +197,6 @@ fn place(cx: &Context) -> usize {
 }
 
 /// The weighted sum of the inputs.
-#[inline(never)]
 fn dot(weights: &[i32], inputs: &[i32]) -> i64 {
     let mut dot = 0i64;
     for (w, x) in weights.iter().zip(inputs.iter()) {
@@ -206,7 +206,6 @@ fn dot(weights: &[i32], inputs: &[i32]) -> i64 {
 }
 
 /// Each weight moves by its input times `step` (the error times the speed).
-#[inline(never)]
 fn train(weights: &mut [i32], inputs: &[i32], step: i64) {
     for (w, x) in weights.iter_mut().zip(inputs.iter()) {
         *w += ((*x as i64 * step) >> (RATE + 4)) as i32;
