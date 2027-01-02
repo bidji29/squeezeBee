@@ -4,7 +4,8 @@
 //! Three rewritings, each undone exactly:
 //! - a capital letter is written as a marker and the small letter: CAP before a word whose first letter alone is
 //!   a capital (and before each capital of a word of mixed case), UP before a word of two letters or more that is
-//!   all capitals. A word is a longest run of ASCII letters;
+//!   all capitals. A word is a longest run of ASCII letters. Where a sentence opens (see `opens`), a capital first
+//!   letter is the rule: CAP there says that it is small;
 //! - the curly quotes and the long dash, three bytes each in UTF-8, are written as one byte each;
 //! - the most frequent words are written as one byte each, from 128 up, after their marker if they have one.
 //! A byte of the data that would be taken for one of these (1 to 8, or 128 and more) is written after ESC.
@@ -133,6 +134,12 @@ fn walk(t: &[u8], back: bool) -> Vec<u8> {
     out
 }
 
+/// Whether a word that follows the text `t` opens a sentence (after a full stop, a question or an exclamation
+/// mark and a space): there a capital first letter is the rule, and CAP marks a small one instead.
+fn opens(t: &[u8]) -> bool {
+    matches!(t, [.., b'.' | b'!' | b'?', b' '])
+}
+
 /// The text the models are given for the data.
 pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
     let data = walk(data, false);
@@ -152,17 +159,20 @@ pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
             let up = capitals >= 2 && capitals == j - i;
             // (A letter is a capital if it is below 'a'; the first is one only if `capitals` counts it.)
             let whole = up || capitals == (b < b'a') as usize;
+            // Where a sentence opens (and not under UP), CAP before the first letter says the opposite.
+            let mut flip = !up && opens(&out);
             if up {
                 put(&mut out, UP);
             }
-            let start = out.len() + (capitals == 1) as usize;
             // A letter is a capital if it is below 'a'; under UP, none takes CAP.
             let below = if up { 0 } else { b'a' };
+            let start = out.len() + ((b < below) != flip) as usize;
             for &c in &data[i..j] {
-                if c < below {
+                if (c < below) != flip {
                     put(&mut out, CAP);
                 }
                 put(&mut out, c | 32);
+                flip = false;
             }
             if whole {
                 let (k, word) = lookup(&out[start..], usize::MAX);
@@ -200,7 +210,12 @@ pub fn inverse(text: Vec<u8>) -> Vec<u8> {
         i += 1;
         let one = [b];
         let word = if b >= FIRST_WORD { lookup(&[], (b - FIRST_WORD) as usize).1 } else { &one[..] };
+        // Where a sentence opens, the first letter is a capital unless CAP says it is not.
+        let open = opens(&text[..i - 1]);
         if b >= FIRST_WORD || b.is_ascii_lowercase() {
+            if open {
+                marker = CAP;
+            }
             for &c in word {
                 put(&mut out, if marker != 0 { c ^ 32 } else { c });
                 if marker == CAP {
@@ -216,7 +231,7 @@ pub fn inverse(text: Vec<u8>) -> Vec<u8> {
             }
             i += 1;
         } else if b == CAP || b == UP {
-            marker = b;
+            marker = if open && b == CAP { 0 } else { b };
         } else if (FIRST_MARK..FIRST_MARK + MARKS.len() as u8).contains(&b) {
             for c in [0xE2, 0x80, MARKS[(b - FIRST_MARK) as usize]] {
                 put(&mut out, c);
