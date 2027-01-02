@@ -12,7 +12,6 @@
 //! Before those, the line breaks of wrapped prose are written as spaces (see `walk`), so that the models see
 //! the words of a paragraph run on as they do inside a line.
 
-use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 const ESC: u8 = 1;
@@ -134,7 +133,7 @@ fn walk(t: &[u8], back: bool) -> Vec<u8> {
 }
 
 /// The text the models are given for the data.
-pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
+pub fn forward(data: &[u8]) -> Vec<u8> {
     let data = walk(data, false);
     let mut out = Vec::new();
     let mut i = 0;
@@ -187,7 +186,7 @@ pub fn forward(data: &[u8]) -> Cow<'_, [u8]> {
         }
         put(&mut out, b);
     }
-    Cow::Owned(out)
+    out
 }
 
 /// The data, from the text `forward` made of it.
