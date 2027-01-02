@@ -25,7 +25,7 @@ const CUTS: usize = (4096 >> STEP) + 1;
 const TABLES: usize = 3;
 
 /// The bits of each table's context; the last table (index TABLES) has none.
-const BITS: [u32; TABLES + 1] = [16, 20, 20, 0];
+const BITS: [u32; TABLES + 1] = [16, 15, 20, 0];
 
 /// A cut is a probability out of 2^22 in the high bits, and in the low ten how many bits it has learnt from.
 /// A cut that has seen n bits moves 1 / (n + 1.5) of the way, times its share of the line, and no more slowly
@@ -69,16 +69,21 @@ impl Refine {
         }
     }
 
-    /// The context of each table: the bits of the current byte with the last byte, with a hash of the last two
-    /// bytes, with a hash of the last three.
+    /// The context of each table: the bits of the current byte with the last byte; the byte the match model
+    /// foretells, while the bits of this byte agree with it, with how many of them are known and a coarse length of
+    /// the match (else the bits of this byte alone); a hash of the last three bytes with the bits of this byte.
     fn choose(cx: &Context) -> [usize; TABLES + 1] {
         let partial = cx.partial;
         let one = (cx.last4 & 0xFF) << 8 | partial;
-        let two = (cx.last4 & 0xFFFF).wrapping_mul(0x9E37_79B1).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
-            >> (32 - BITS[1]);
+        let f = cx.foretold.get();
+        let foretold = if (f & 0x1FF) >> (8 - cx.bit) != partial {
+            partial
+        } else {
+            256 + ((f >> 9) << 11 | (f & 0xFF) << 3 | cx.bit)
+        };
         let three = (cx.last4 & 0xFF_FFFF).wrapping_mul(0x85EB_CA6B).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
             >> (32 - BITS[2]);
-        [one as usize, two as usize, three as usize, 0]
+        [one as usize, foretold as usize, three as usize, 0]
     }
 
     /// What the contexts add to the probability of the bit to come, out of 65536, for a mixed prediction (stretched,

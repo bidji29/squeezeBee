@@ -2,6 +2,7 @@
 //! byte being coded, and the logistic scale they all share.
 
 use alloc::vec;
+use core::cell::Cell;
 
 use crate::logistic::Scale;
 use crate::transform;
@@ -39,6 +40,9 @@ pub struct Context {
     pub above_shown: u32,
     /// What each byte of the text adds to `shown`.
     widths: [u8; 256],
+    /// What the match model set at this byte's start: the byte it foretells, with a leading 1 (0: no match), and
+    /// above it (from bit 9) how many binary digits the match's length has, 7 at most.
+    pub foretold: Cell<u32>,
     /// The logistic scale: `stretch` and `squash`.
     pub scale: Scale,
 }
@@ -70,6 +74,7 @@ impl Context {
             shown: 0,
             above_shown: 0,
             widths,
+            foretold: Cell::new(0),
             scale: Scale::new(),
         }
     }

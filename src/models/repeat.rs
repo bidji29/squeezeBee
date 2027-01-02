@@ -150,6 +150,8 @@ impl Model {
         let byte = |m: usize| if self.length[m] > 0 { at(self.place[m]).unwrap_or(0) as u32 | 256 } else { 0 };
         self.longer = self.length[long];
         self.foretold = byte(long);
+        // For the refining step: the byte foretold, and a coarse length of the match.
+        cx.foretold.set(self.foretold | (usize::BITS - self.longer.leading_zeros()).min(7) << 9);
         let other = byte(1 - long);
         self.view = if other == 0 {
             0
