@@ -11,7 +11,9 @@
 //! complete one another, and the part of its own keeps each from drifting where the others make up for it.
 //!
 //! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
-//! inputs are cautious, and what they say together is surer than their average).
+//! inputs are cautious, and what they say together is surer than their average). Each set has one input more than
+//! the models give, a constant (BIAS), weighed and learnt like the others: it lets a set lean one way in its
+//! context whatever the models say.
 //!
 //! The first set is chosen by where the line and the word stand (see `place`): the column as the data shows it,
 //! how far that is from the width of the line before, and how many letters the word being written has. None of
@@ -27,7 +29,7 @@
 //! The fifth set is chosen by which of the long contexts have an opinion (see HIGH), and by the bits of this byte
 //! known so far: a context never seen says 0, and the others must then count for more.
 //!
-//! The sixth set is chosen by the two bytes before the last two (a hash of them, in 320 classes, so that its
+//! The sixth set is chosen by the two bytes before the last two (a hash of them, in 312 classes, so that its
 //! weights stay under 8 MB), and by the bits of this byte known so far: what the models are worth a little further
 //! back than the other sets look. With six sets, the rate falls from a lower start to a higher least one (FAST,
 //! LEAST). (Measured on the whole corpus: some 2,450 bytes smaller, net of its code.)
@@ -44,7 +46,7 @@ use crate::models::{order2, order3, order4, order6, pair};
 const SETS: usize = 6;
 
 /// How many contexts each chooser tells apart.
-const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256, 320 * 256];
+const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256, 312 * 256];
 
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
 const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
@@ -56,6 +58,9 @@ const HIGH: [usize; 6] = [3, 5, 10, 11, 15, 17];
 /// A weight of 1 is 2^16; every weight starts at a sixth.
 const ONE: i32 = 1 << 16;
 const START: i32 = ONE / 6;
+
+/// The constant input each set has after the models' own (1, in steps of 1/256), its weight learnt like theirs.
+const BIAS: i32 = 256;
 
 /// The error (out of 2^16) times the input (steps of 1/256) is shifted down by this much before it moves a weight.
 const RATE: u32 = 13;
@@ -88,6 +93,7 @@ pub struct Mixer {
 impl Mixer {
     /// A mixer for `inputs` predictions at each bit.
     pub fn new(inputs: usize) -> Self {
+        let inputs = inputs + 1;
         let mut bases = [0; SETS];
         let mut total = 0;
         let mut slots = 0;
@@ -101,7 +107,7 @@ impl Mixer {
             weights: vec![START; total],
             counts: vec![0; slots],
             bases,
-            seen: vec![0; inputs],
+            seen: vec![BIAS; inputs],
             chosen: [0; SETS],
             said: [0; SETS],
         }
@@ -128,7 +134,7 @@ impl Mixer {
             (byte(1) << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
-            ((((((cx.last4 >> 16) & 0xFFFF).wrapping_mul(0x9E37_79B1) as u64) * 320) >> 32) as usize) << 8 | partial,
+            ((((((cx.last4 >> 16) & 0xFFFF).wrapping_mul(0x9E37_79B1) as u64) * 312) >> 32) as usize) << 8 | partial,
         ]
     }
 
