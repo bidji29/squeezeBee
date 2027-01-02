@@ -51,14 +51,16 @@ const SIDE_BITS: u32 = 16;
 const VIEWS: usize = 4;
 const WEIGHTY: usize = 12;
 
+/// How many counts the first table holds: the second follows it in the same vector.
+const SURE: usize = VIEWS * CLASSES * 8;
+
 pub struct Model {
     /// For each hash, the last two places: the most recent first.
     index: Vec<u32>,
-    /// How often the foretold bit came true, out of 65536: for each view of the other match, for each class of
-    /// length, for each bit of a byte.
-    sure: Vec<u16>,
-    /// The same, chosen by the foretold byte, the byte before and the bit.
-    side: Vec<u16>,
+    /// How often the foretold bit came true, out of 65536: first SURE counts, for each view of the other match, for
+    /// each class of length, for each bit of a byte; then 2^SIDE_BITS, chosen by the foretold byte, the byte before
+    /// and the bit.
+    counts: Vec<u16>,
     /// The two matches held: the place in the history of the byte each foretells, and its length (0: none).
     place: [usize; 2],
     length: [usize; 2],
@@ -81,7 +83,8 @@ fn class(length: usize) -> usize {
     } else if length < 96 {
         20 + (length - 32) / 16
     } else {
-        (24 + (length - 96) / 40).min(CLASSES - 1)
+        // At most REACH, so at most CLASSES - 1.
+        24 + (length - 96) / 40
     }
 }
 
@@ -89,8 +92,7 @@ impl Model {
     pub fn new() -> Self {
         Model {
             index: vec![0; 2 << BITS],
-            sure: vec![49152; VIEWS * CLASSES * 8],
-            side: vec![49152; 1 << SIDE_BITS],
+            counts: vec![49152; SURE + (1 << SIDE_BITS)],
             place: [0; 2],
             length: [0; 2],
             longer: 0,
@@ -119,36 +121,32 @@ impl Model {
                 }
             }
         }
-        if n >= SEED {
+        // From the first byte: before SEED bytes, the places noted are too near the start to give a match.
+        {
             let seed = cx.last8 & ((1u64 << (8 * SEED)) - 1);
             let slot = ((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize) << 1;
             let Some([first, second]) = self.index.get_mut(slot..slot + 2) else { return };
             let places = [*first as usize, *second as usize];
             *second = *first;
             *first = n as u32;
-            if self.length[0] == 0 || self.length[1] == 0 {
-                for found in places {
-                    let free = if self.length[0] == 0 { 0 } else { 1 };
-                    if found == 0 || self.length[free] > 0 || (self.length[1 - free] > 0 && self.place[1 - free] == found) {
-                        continue;
-                    }
-                    let mut length = 0;
-                    while length < REACH && length < found && at(found - 1 - length) == at(n - 1 - length) {
-                        length += 1;
-                    }
-                    if length >= SEED {
-                        self.length[free] = length;
-                        self.place[free] = found;
-                    }
+            // With both matches held, each place is passed over.
+            for found in places {
+                let free = if self.length[0] == 0 { 0 } else { 1 };
+                if found == 0 || self.length[free] > 0 || (self.length[1 - free] > 0 && self.place[1 - free] == found) {
+                    continue;
+                }
+                let mut length = 0;
+                while length < REACH && length < found && at(found - 1 - length) == at(n - 1 - length) {
+                    length += 1;
+                }
+                if length >= SEED {
+                    self.length[free] = length;
+                    self.place[free] = found;
                 }
             }
         }
         // The longer of the two; of two as long, the one at the more recent place.
-        let long = if self.length[1] > self.length[0] || (self.length[1] == self.length[0] && self.place[1] > self.place[0]) {
-            1
-        } else {
-            0
-        };
+        let long = ((self.length[1], self.place[1]) > (self.length[0], self.place[0])) as usize;
         let byte = |m: usize| if self.length[m] > 0 { at(self.place[m]).unwrap_or(0) as u32 | 256 } else { 0 };
         self.longer = self.length[long];
         self.foretold = byte(long);
@@ -177,15 +175,10 @@ impl Model {
         self.expected = (self.foretold >> (7 - bit)) & 1;
         self.slot = (self.view * CLASSES + class(self.longer)) * 8 + bit as usize;
         let h = ((self.foretold & 0xFF) << 8 | (cx.last4 & 0xFF)).wrapping_mul(0x9E37_79B1) >> (32 - SIDE_BITS + 3);
-        self.side_slot = ((h << 3) | bit) as usize;
-        let count = |table: &[u16], at: usize| cx.scale.stretch(table.get(at).copied().unwrap_or(0) as u32 >> 4);
-        let first = count(&self.sure, self.slot);
-        let second = count(&self.side, self.side_slot);
-        if self.expected == 1 {
-            put(out, first, second);
-        } else {
-            put(out, -first, -second);
-        }
+        self.side_slot = SURE + ((h << 3) | bit) as usize;
+        let sign = self.expected as i32 * 2 - 1;
+        let count = |at: usize| sign * cx.scale.stretch(self.counts.get(at).copied().unwrap_or(0) as u32 >> 4);
+        put(out, count(self.slot), count(self.side_slot));
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
@@ -193,9 +186,11 @@ impl Model {
             return;
         }
         let came = bit == self.expected;
-        for count in [self.sure.get_mut(self.slot), self.side.get_mut(self.side_slot)].into_iter().flatten() {
-            let p = *count as u32;
-            *count = if came { p + ((65535 - p) >> RATE) } else { p - (p >> RATE) } as u16;
+        for at in [self.slot, self.side_slot] {
+            if let Some(count) = self.counts.get_mut(at) {
+                let p = *count as u32;
+                *count = if came { p + ((65535 - p) >> RATE) } else { p - (p >> RATE) } as u16;
+            }
         }
     }
 }
