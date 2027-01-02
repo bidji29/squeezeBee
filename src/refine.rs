@@ -11,10 +11,10 @@
 //! step gives the coder only what the contexts add: the average of what the tables with a context say, less what
 //! the one without says.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::context::Context;
+use crate::logistic::Scale;
 use crate::models::order4::rates;
 
 /// The stretched scale (4096 steps) is cut every 2^STEP steps.
@@ -27,6 +27,18 @@ const TABLES: usize = 3;
 /// The bits of each table's context; the last table (index TABLES) has none.
 const BITS: [u32; TABLES + 1] = [16, 20, 20, 0];
 
+/// All the tables are one vector, one after the other: where each starts, and (last) the length of them all. Each
+/// starts at a whole row of CUTS, so a slot's cut is its place modulo CUTS.
+const FROM: [usize; TABLES + 2] = {
+    let mut from = [0; TABLES + 2];
+    let mut t = 0;
+    while t <= TABLES {
+        from[t + 1] = from[t] + (CUTS << BITS[t]);
+        t += 1;
+    }
+    from
+};
+
 /// A cut is a probability out of 2^22 in the high bits, and in the low ten how many bits it has learnt from.
 /// A cut that has seen n bits moves 1 / (n + 1.5) of the way, times its share of the line, and no more slowly
 /// than 1 / LIMIT of it.
@@ -36,7 +48,7 @@ const LIMITS: [u32; TABLES + 1] = [255, 255, 255, 1023];
 const START: u32 = 2;
 
 pub struct Refine {
-    tables: [Vec<u32>; TABLES + 1],
+    tables: Vec<u32>,
     /// One over n + 1.5, out of 2^16, for each count.
     over: Vec<u32>,
     /// For the bit being coded: where each table's first cut is, and how far past it the prediction was.
@@ -46,22 +58,11 @@ pub struct Refine {
 
 impl Refine {
     pub fn new() -> Self {
-        let scale = Context::new().scale;
-        let mut row = [0u32; CUTS];
-        for (cut, slot) in row.iter_mut().enumerate() {
-            *slot = scale.squash_fine(((cut as i32) << STEP) - 2048) << 16 | START;
-        }
-        let table = |bits: u32| {
-            let mut t = vec![0u32; CUTS << bits];
-            for chunk in t.chunks_exact_mut(CUTS) {
-                for (slot, cut) in chunk.iter_mut().zip(row) {
-                    *slot = cut;
-                }
-            }
-            t
-        };
+        let scale = Scale::new();
         Refine {
-            tables: [table(BITS[0]), table(BITS[1]), table(BITS[2]), table(BITS[3])],
+            tables: (0..FROM[TABLES + 1])
+                .map(|at| scale.squash_fine((((at % CUTS) as i32) << STEP) - 2048) << 16 | START)
+                .collect(),
             over: rates(1023),
             at: [0; TABLES + 1],
             part: 0,
@@ -84,27 +85,20 @@ impl Refine {
     /// as the mixer gives it: a probability out of 4096 would lose what tells the nearly sure ones apart).
     pub fn refine(&mut self, cx: &Context, mixed: i32) -> i32 {
         let d = (mixed.clamp(-2048, 2047) + 2048) as u32;
-        let cut = (d >> STEP) as usize;
-        let part = d & ((1 << STEP) - 1);
-        self.part = part;
+        self.part = d & ((1 << STEP) - 1);
         let contexts = Self::choose(cx);
         let mut said = [0i32; TABLES + 1];
         for t in 0..=TABLES {
-            let at = contexts[t] * CUTS + cut;
-            self.at[t] = at;
-            said[t] = line(&self.tables[t], at, part, STEP);
+            self.at[t] = FROM[t] + contexts[t] * CUTS + (d >> STEP) as usize;
+            said[t] = line(&self.tables, self.at[t], self.part, STEP);
         }
-        let mut sum = 0;
-        for &s in said[..TABLES].iter() {
-            sum += s - said[TABLES];
-        }
-        sum / TABLES as i32
+        (said[..TABLES].iter().sum::<i32>() - TABLES as i32 * said[TABLES]) / TABLES as i32
     }
 
     /// Told the bit that came, before the context moves on.
     pub fn update(&mut self, _cx: &Context, bit: u32) {
         for t in 0..=TABLES {
-            learn(&mut self.tables[t], self.at[t], self.part, STEP, LIMITS[t], &self.over, bit);
+            learn(&mut self.tables, self.at[t], self.part, STEP, LIMITS[t], &self.over, bit);
         }
     }
 }
