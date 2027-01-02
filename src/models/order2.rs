@@ -21,7 +21,7 @@
 
 use alloc::vec::Vec;
 
-use super::order4::{filled, moved, rates};
+use super::order4::{filled, moved, rates, set, word};
 use crate::context::Context;
 
 pub const OUTPUTS: usize = 1;
@@ -46,17 +46,20 @@ pub struct Model {
     /// 65536 / (seen + 1.5), for each value of the counter.
     rates: Vec<u32>,
     slot: usize,
+    /// The slot's word, as `predict` read it: nothing changes it before `update`.
+    word: u32,
 }
 
 impl Model {
     pub fn new() -> Self {
-        Model { counts: filled(EMPTY, 1 << 24), rates: rates(LIMIT), slot: 0 }
+        Model { counts: filled(EMPTY, 1 << 24), rates: rates(LIMIT), slot: 0, word: 0 }
     }
 
     /// `history` holds the whole bytes coded so far (this model looks at the last two, which the context has).
     pub fn predict(&mut self, cx: &Context, _history: &[u8], out: &mut [i32]) {
         self.slot = (((cx.last4 & 0xFFFF) as usize) << 8) | cx.partial as usize;
-        let word = self.counts[self.slot];
+        let word = word(&self.counts, self.slot);
+        self.word = word;
         let seen = (word & SEEN_MASK) as i32;
         // Both counts as probabilities out of 4096, stretched, and their average.
         let fast = cx.scale.stretch((word >> FAST_SHIFT) << (12 - FAST_BITS));
@@ -65,10 +68,10 @@ impl Model {
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
-        let word = self.counts[self.slot];
+        let word = self.word;
         let fast = word >> FAST_SHIFT;
         let fast = if bit == 1 { fast + (((1 << FAST_BITS) - fast) >> FAST) } else { fast - (fast >> FAST) };
         // The slow count and the counter move as every model's do.
-        self.counts[self.slot] = (fast << FAST_SHIFT) | moved(word, bit, &self.rates, SLOW_BITS, SEEN_BITS, LIMIT);
+        set(&mut self.counts, self.slot, (fast << FAST_SHIFT) | moved(word, bit, &self.rates, SLOW_BITS, SEEN_BITS, LIMIT));
     }
 }

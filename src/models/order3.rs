@@ -52,11 +52,13 @@ pub struct Model {
     slot: usize,
     /// The check of the context being coded, already in its place at the top of a word.
     check: u32,
+    /// What `own` gave at `predict`: nothing changes the slot before `update`.
+    word: u32,
 }
 
 impl Model {
     pub fn new() -> Self {
-        Model { slots: filled(EMPTY, 1 << BITS), rates: rates(LIMIT), slot: 0, check: 0 }
+        Model { slots: filled(EMPTY, 1 << BITS), rates: rates(LIMIT), slot: 0, check: 0, word: 0 }
     }
 
     /// The slot's word if the context is its own, else a slot that has seen nothing.
@@ -71,6 +73,7 @@ impl Model {
         self.slot = (spread >> (32 - BITS)) as usize;
         self.check = spread << BITS >> CHECK_SHIFT << CHECK_SHIFT;
         let word = self.own();
+        self.word = word;
         // Both counts as probabilities out of 4096.
         put(
             out,
@@ -80,7 +83,7 @@ impl Model {
     }
 
     pub fn update(&mut self, _cx: &Context, bit: u32) {
-        let word = self.own();
+        let word = self.word;
         let fast = (word >> FAST_SHIFT) & ((1 << FAST_BITS) - 1);
         let fast = if bit == 1 { fast + (((1 << FAST_BITS) - fast) >> FAST) } else { fast - (fast >> FAST) };
         // The slow count and the counter move as every model's do.

@@ -45,7 +45,13 @@ pub fn filled(word: u32, count: usize) -> Vec<u32> {
 /// step's or the frame's, moves 1 / (seen + 1.5) of the way, and each takes its table of rates from here.
 #[inline(never)]
 pub fn rates(limit: u32) -> Vec<u32> {
-    (0..=limit).map(|seen| 131072 / (2 * seen + 3)).collect()
+    let mut table = filled(0, limit as usize + 1);
+    let mut seen = 0;
+    for rate in table.iter_mut() {
+        *rate = 131072 / (2 * seen + 3);
+        seen += 1;
+    }
+    table
 }
 
 /// A count of `top` bits above a counter of `seen_bits` bits, in one word, moved towards `bit` by the rate its
@@ -112,28 +118,22 @@ impl Checked {
         let h = (h ^ h >> 32).wrapping_mul(0xD6E8_FEB8_6659_FD93);
         self.check = h as u32 >> (32 - CHECK_BITS) << (32 - CHECK_BITS);
         let first = (h >> self.shift) as usize;
-        self.slot = first;
-        // The context's own slot is worth 0, the best; another's is worth giving up the less it has seen.
+        // The context's own slot is worth 0, the best; another's is worth giving up the less it has seen. The first
+        // way is always worth less than u32::MAX, so the loop always sets the slot.
         let mut least = u32::MAX;
+        let mut own = 0;
         for way in 0..WAYS {
             let word = word(&self.slots, first ^ way) ^ self.check;
             let worth = if word >> (32 - CHECK_BITS) == 0 { 0 } else { 1 + (word & SEEN_MASK) };
             if worth < least {
                 least = worth;
+                own = word;
                 self.slot = first ^ way;
             }
-            if worth == 0 {
-                break;
-            }
         }
-        if least == 0 {
-            let word = word(&self.slots, self.slot);
-            let seen = (word & SEEN_MASK) as i32;
-            let said = cx.scale.stretch((word >> (SEEN_BITS + 4)) & 0xFFF);
-            put(out, said, said * seen / LIMIT as i32);
-        } else {
-            put(out, 0, 0);
-        }
+        // The own slot's word, its check taken off (its count and counter are as stored); none found says 0.
+        let said = if least == 0 { cx.scale.stretch((own >> (SEEN_BITS + 4)) & 0xFFF) } else { 0 };
+        put(out, said, said * (own & SEEN_MASK) as i32 / LIMIT as i32);
     }
 
     /// A context that takes a slot over lowers the counters of the slots beside it: one that no context comes back
