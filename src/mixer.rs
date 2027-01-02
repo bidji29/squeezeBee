@@ -33,7 +33,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::context::Context;
-use crate::models::{order2, order3, order4, order6, pair};
+use crate::models::{order1, order3, order4, order6, pair};
 
 /// How many sets of weights are chosen at each bit, each by its own context.
 const SETS: usize = 5;
@@ -42,7 +42,7 @@ const SETS: usize = 5;
 const SIZES: [usize; SETS] = [256 * 256, 256 * 256, 256 * 256, 512 * 256, 64 * 256];
 
 /// Where the match model's first prediction is among the inputs: the models come in the order of their names.
-const REPEAT: usize = order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
+const REPEAT: usize = order1::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order6::OUTPUTS + pair::OUTPUTS;
 
 /// Where the counts of orders 4, 5 and 8 and of the pair, skip and triple models are among the inputs, unscaled: each
 /// is 0 when its context has not been seen. (A model added or taken away before them moves these places.)
