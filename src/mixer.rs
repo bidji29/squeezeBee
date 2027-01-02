@@ -11,7 +11,9 @@
 //! complete one another, and the part of its own keeps each from drifting where the others make up for it.
 //!
 //! It works for any number of inputs: every weight starts at START, more than the plain average (measured: the
-//! inputs are cautious, and what they say together is surer than their average).
+//! inputs are cautious, and what they say together is surer than their average). Each set has one input more than
+//! the models give, a constant (BIAS), weighed and learnt like the others: it lets a set lean one way in its
+//! context whatever the models say (measured on the whole corpus: some 0.045 % smaller, net of its code).
 //!
 //! The first set is chosen by where the line and the word stand (see `place`): the column as the data shows it,
 //! how far that is from the width of the line before, and how many letters the word being written has. None of
@@ -52,6 +54,9 @@ const HIGH: [usize; 6] = [3, 5, 10, 11, 15, 17];
 const ONE: i32 = 1 << 16;
 const START: i32 = ONE / 6;
 
+/// The constant input each set has after the models' own (1, in steps of 1/256), its weight learnt like theirs.
+const BIAS: i32 = 256;
+
 /// The error (out of 2^16) times the input (steps of 1/256) is shifted down by this much before it moves a weight.
 const RATE: u32 = 13;
 
@@ -83,6 +88,7 @@ pub struct Mixer {
 impl Mixer {
     /// A mixer for `inputs` predictions at each bit.
     pub fn new(inputs: usize) -> Self {
+        let inputs = inputs + 1;
         let mut bases = [0; SETS];
         let mut total = 0;
         let mut slots = 0;
@@ -96,7 +102,7 @@ impl Mixer {
             weights: vec![START; total],
             counts: vec![0; slots],
             bases,
-            seen: vec![0; inputs],
+            seen: vec![BIAS; inputs],
             chosen: [0; SETS],
             said: [0; SETS],
         }
