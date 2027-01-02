@@ -19,6 +19,9 @@
 //! is less likely to go on there than a short one. (It took the place of a set chosen by the byte three back:
 //! measured on the whole corpus, some 0.18 % smaller.)
 //!
+//! The third set is chosen, inside a word, by a hash of the word being written with the byte two back, and
+//! elsewhere by that byte alone: what the models are worth differs from word to word.
+//!
 //! The fourth set is chosen by what the match model says (how sure its learnt prediction is, in four classes,
 //! the first when it has no match, and which bit it foretells), by the kind of each of the last two bytes (its
 //! three high bits), and by the bits of this byte known so far. Where a sure match holds, the other models count
@@ -119,7 +122,7 @@ impl Mixer {
         [
             (place(cx) << 8) | partial,
             (byte(0) << 8) | partial,
-            (byte(1) << 8) | partial,
+            ((if cx.word == 0 { byte(1) } else { ((cx.word ^ byte(1) as u32).wrapping_mul(0x9E37_79B1) >> 24) as usize }) << 8) | partial,
             (sure << 14) | (kinds << 8) | partial,
             (held << 8) | partial,
         ]
