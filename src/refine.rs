@@ -22,15 +22,21 @@ const STEP: u32 = 7;
 const CUTS: usize = (4096 >> STEP) + 1;
 
 /// How many tables have a context.
-const TABLES: usize = 3;
+const TABLES: usize = 4;
 
 /// The bits of each table's context; the last table (index TABLES) has none.
-const BITS: [u32; TABLES + 1] = [16, 20, 20, 0];
+const BITS: [u32; TABLES + 1] = [16, 20, 20, 14, 0];
+
+/// Where the match model's learnt prediction is among the models' inputs: the models come in the order of their names.
+const MATCH: usize = {
+    use crate::models::{order2, order3, order4, order5, order6, order8, pair};
+    order2::OUTPUTS + order3::OUTPUTS + order4::OUTPUTS + order5::OUTPUTS + order6::OUTPUTS + order8::OUTPUTS + pair::OUTPUTS
+};
 
 /// A cut is a probability out of 2^22 in the high bits, and in the low ten how many bits it has learnt from.
 /// A cut that has seen n bits moves 1 / (n + 1.5) of the way, times its share of the line, and no more slowly
 /// than 1 / LIMIT of it.
-const LIMITS: [u32; TABLES + 1] = [255, 255, 255, 1023];
+const LIMITS: [u32; TABLES + 1] = [255, 255, 255, 255, 1023];
 
 /// Where the counts start: a new cut is trusted as if it had seen this many bits.
 const START: u32 = 2;
@@ -61,7 +67,7 @@ impl Refine {
             t
         };
         Refine {
-            tables: [table(BITS[0]), table(BITS[1]), table(BITS[2]), table(BITS[3])],
+            tables: [table(BITS[0]), table(BITS[1]), table(BITS[2]), table(BITS[3]), table(BITS[4])],
             over: rates(1023),
             at: [0; TABLES + 1],
             part: 0,
@@ -69,25 +75,29 @@ impl Refine {
     }
 
     /// The context of each table: the bits of the current byte with the last byte, with a hash of the last two
-    /// bytes, with a hash of the last three.
-    fn choose(cx: &Context) -> [usize; TABLES + 1] {
+    /// bytes, with a hash of the last three, with what the match model says (none, or which bit and how sure, in
+    /// sixteen steps).
+    fn choose(cx: &Context, inputs: &[i32]) -> [usize; TABLES + 1] {
         let partial = cx.partial;
+        let said = inputs.get(MATCH).copied().unwrap_or(0);
+        let sure = if said == 0 { 0 } else { 1 + (said.unsigned_abs() >> 7).min(15) + if said > 0 { 16 } else { 0 } };
+        let matched = sure << 8 | partial;
         let one = (cx.last4 & 0xFF) << 8 | partial;
         let two = (cx.last4 & 0xFFFF).wrapping_mul(0x9E37_79B1).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
             >> (32 - BITS[1]);
         let three = (cx.last4 & 0xFF_FFFF).wrapping_mul(0x85EB_CA6B).wrapping_add(partial.wrapping_mul(0xC2B2_AE35))
             >> (32 - BITS[2]);
-        [one as usize, two as usize, three as usize, 0]
+        [one as usize, two as usize, three as usize, matched as usize, 0]
     }
 
     /// What the contexts add to the probability of the bit to come, out of 65536, for a mixed prediction (stretched,
     /// as the mixer gives it: a probability out of 4096 would lose what tells the nearly sure ones apart).
-    pub fn refine(&mut self, cx: &Context, mixed: i32) -> i32 {
+    pub fn refine(&mut self, cx: &Context, inputs: &[i32], mixed: i32) -> i32 {
         let d = (mixed.clamp(-2048, 2047) + 2048) as u32;
         let cut = (d >> STEP) as usize;
         let part = d & ((1 << STEP) - 1);
         self.part = part;
-        let contexts = Self::choose(cx);
+        let contexts = Self::choose(cx, inputs);
         let mut said = [0i32; TABLES + 1];
         for t in 0..=TABLES {
             let at = contexts[t] * CUTS + cut;

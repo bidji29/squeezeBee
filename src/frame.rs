@@ -116,7 +116,7 @@ impl Predictor {
     fn predict(&mut self, history: &[u8]) -> u32 {
         self.models.predict(&self.cx, history, &mut self.inputs);
         let mixed = self.mixer.mix(&self.cx, &self.inputs);
-        self.refined = self.refine.refine(&self.cx, mixed);
+        self.refined = self.refine.refine(&self.cx, &self.inputs, mixed);
         let d = (mixed.clamp(-2048, 2047) + 2048) as u32;
         self.node = (d >> STEP) as usize;
         self.part = d & ((1 << STEP) - 1);
